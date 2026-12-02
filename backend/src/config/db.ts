@@ -1,0 +1,43 @@
+import { Pool, PoolClient } from 'pg';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const connectionString = process.env.DATABASE_URL;
+
+if (!connectionString) {
+  console.warn('⚠️ تحذير: المتغير DATABASE_URL غير مضبوط في ملف .env');
+}
+
+const isLocalhost =
+  connectionString?.includes('localhost') ||
+  connectionString?.includes('127.0.0.1');
+
+const useSsl =
+  process.env.DB_SSL === 'true' ||
+  (Boolean(connectionString) && !isLocalhost && process.env.DB_SSL !== 'false');
+
+export const pool = new Pool({
+  connectionString,
+  ssl: useSsl ? { rejectUnauthorized: false } : false,
+});
+
+/**
+ * ينفذ دالة داخل Transaction آمنة مع COMMIT أو ROLLBACK تلقائي.
+ */
+export async function withTransaction<T>(
+  fn: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
