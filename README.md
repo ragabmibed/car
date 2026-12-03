@@ -28,10 +28,12 @@
 cd backend
 npm install
 cp .env.example .env
-# ضع رابط DATABASE_URL من Supabase داخل .env
+# ضع رابط DATABASE_URL من Supabase ومفتاح JWT_SECRET (32 حرفًا على الأقل) داخل .env
 npm run db:init
 npm run dev
 ```
+
+> **ملاحظة أمنية حول SSL لقاعدة البيانات:** المتغير `DB_SSL_REJECT_UNAUTHORIZED` افتراضه `false` لتفادي تعطل الاتصال مع بعض شهادات الـ Pooler، لكن تعطيل التحقق من الشهادة يعرّض الاتصال نظريًا لهجمات الوسيط (MITM)؛ يُفضَّل تفعيله (`true`) في الإنتاج مع شهادة CA موثوقة. كما يجب ضبط `CLIENT_URL` بنطاق الواجهة المسموح به في الإنتاج و`JWT_SECRET` بقيمة عشوائية لا تقل عن 32 حرفًا.
 
 ### 2) الواجهة (`frontend`)
 ```bash
@@ -40,6 +42,8 @@ npm install
 npm run dev
 ```
 
-## حسابات التجربة الافتراضية (كلمة المرور للجميع: `123456`)
+## حسابات التجربة الافتراضية (للتطوير فقط — كلمة المرور للجميع: `123456`)
 - **الإدارة:** `admin`
 - **السائقون:** `ahmed` | `mahmoud` | `ibrahim`
+
+> **ملاحظة أمنية حول تخزين التوكن (`localStorage` مقابل `httpOnly` Cookie):** يخزّن التطبيق حاليًا رمز الدخول `JWT` في `localStorage` لتبسيط التكامل مع الواجهة والـ `Authorization: Bearer` بدون تعقيدات CORS/CSRF، لكن أي ثغرة `XSS` قد تمكّن من قراءته؛ بينما تخزينه في `httpOnly` Cookie يحميه من الوصول عبر JavaScript لكنه يتطلب إعدادات `SameSite` وحماية `CSRF` وضبط الدومين بين الواجهة والخادم في الإنتاج.

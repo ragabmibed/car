@@ -16,11 +16,17 @@ import {
   ArrowLeft,
   CheckCircle2,
   RefreshCw,
+  UserPlus,
+  Eye,
+  EyeOff,
+  X,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
+import { ProtectedImageLink } from '../components/ProtectedImageLink';
 import { useAuth } from '../context/AuthContext';
 import {
   AdminCustodyItem,
+  AdminDriverItem,
   AdminOverviewData,
   CarWithOil,
   Expense,
@@ -53,6 +59,7 @@ export function AdminDashboard() {
   const [trips, setTrips] = useState<Trip[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [custodies, setCustodies] = useState<AdminCustodyItem[]>([]);
+  const [drivers, setDrivers] = useState<AdminDriverItem[]>([]);
 
   const [selectedCarFilter, setSelectedCarFilter] = useState<string>('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] =
@@ -72,6 +79,7 @@ export function AdminDashboard() {
     driver_name: '',
     driver_phone: '',
     driver_username: '',
+    driver_password: '',
     initial_custody: '',
   });
 
@@ -79,6 +87,7 @@ export function AdminDashboard() {
   const [assignCarId, setAssignCarId] = useState<number | null>(null);
   const [assignDriverName, setAssignDriverName] = useState('');
   const [assignDriverPhone, setAssignDriverPhone] = useState('');
+  const [assignDriverPassword, setAssignDriverPassword] = useState('');
 
   // Topup custody state
   const [topupDriverId, setTopupDriverId] = useState<number | null>(null);
@@ -86,9 +95,21 @@ export function AdminDashboard() {
 
   const [banner, setBanner] = useState<string | null>(null);
 
+  // Standalone Add Driver modal state
+  const [showAddDriver, setShowAddDriver] = useState(false);
+  const [newDriver, setNewDriver] = useState({
+    name: '',
+    username: '',
+    password: '',
+  });
+  const [showDriverPassword, setShowDriverPassword] = useState(false);
+  const [creatingDriver, setCreatingDriver] = useState(false);
+  const [driverModalError, setDriverModalError] = useState<string | null>(null);
+  const [createdDriverUsername, setCreatedDriverUsername] = useState<string | null>(null);
+
   async function loadAllData() {
     try {
-      const [ovRes, carsRes, tripsRes, expRes, custRes] = await Promise.all([
+      const [ovRes, carsRes, tripsRes, expRes, custRes, drvRes] = await Promise.all([
         apiRequest<AdminOverviewData>('/api/admin/overview'),
         apiRequest<{ cars: CarWithOil[] }>('/api/admin/cars'),
         apiRequest<{ trips: Trip[] }>(
@@ -104,6 +125,7 @@ export function AdminDashboard() {
             : '/api/admin/expenses'
         ),
         apiRequest<{ custodies: AdminCustodyItem[] }>('/api/admin/custody'),
+        apiRequest<{ drivers: AdminDriverItem[] }>('/api/admin/drivers'),
       ]);
 
       setOverview(ovRes);
@@ -111,6 +133,7 @@ export function AdminDashboard() {
       setTrips(tripsRes.trips);
       setExpenses(expRes.expenses);
       setCustodies(custRes.custodies);
+      setDrivers(drvRes.drivers);
     } catch (err) {
       setBanner(err instanceof Error ? err.message : 'تعذر تحديث البيانات.');
     } finally {
@@ -148,6 +171,7 @@ export function AdminDashboard() {
         payload.driver_name = newCar.driver_name.trim();
         payload.driver_phone = newCar.driver_phone.trim();
         payload.driver_username = newCar.driver_username.trim();
+        payload.driver_password = newCar.driver_password;
         payload.initial_custody = Number(newCar.initial_custody || 0);
       }
 
@@ -168,6 +192,7 @@ export function AdminDashboard() {
         driver_name: '',
         driver_phone: '',
         driver_username: '',
+        driver_password: '',
         initial_custody: '',
       });
       setBanner('تمت إضافة السيارة وربط السائق بنجاح.');
@@ -186,11 +211,13 @@ export function AdminDashboard() {
         body: JSON.stringify({
           driver_name: assignDriverName.trim(),
           driver_phone: assignDriverPhone.trim(),
+          driver_password: assignDriverPassword,
         }),
       });
       setAssignCarId(null);
       setAssignDriverName('');
       setAssignDriverPhone('');
+      setAssignDriverPassword('');
       setBanner('تم تخصيص السائق للسيارة بنجاح.');
       await loadAllData();
     } catch (err) {
@@ -212,6 +239,54 @@ export function AdminDashboard() {
     setTopupAmount('');
     setBanner('تم صرف العهدة الإضافية للسائق بنجاح.');
     await loadAllData();
+  }
+
+  function openAddDriverModal() {
+    setNewDriver({ name: '', username: '', password: '' });
+    setShowDriverPassword(false);
+    setDriverModalError(null);
+    setCreatedDriverUsername(null);
+    setShowAddDriver(true);
+  }
+
+  function closeAddDriverModal() {
+    setNewDriver({ name: '', username: '', password: '' });
+    setShowDriverPassword(false);
+    setDriverModalError(null);
+    setCreatedDriverUsername(null);
+    setShowAddDriver(false);
+  }
+
+  async function handleCreateDriver(e: React.FormEvent) {
+    e.preventDefault();
+    setDriverModalError(null);
+    setCreatingDriver(true);
+    try {
+      const created = await apiRequest<{
+        id: number;
+        name: string;
+        username: string;
+        role: string;
+        is_active: boolean;
+      }>('/api/admin/drivers', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newDriver.name,
+          username: newDriver.username,
+          password: newDriver.password,
+        }),
+      });
+      setNewDriver({ name: '', username: '', password: '' });
+      setShowDriverPassword(false);
+      setCreatedDriverUsername(created.username);
+      await loadAllData();
+    } catch (err) {
+      setDriverModalError(
+        err instanceof Error ? err.message : 'تعذر إنشاء حساب السائق.'
+      );
+    } finally {
+      setCreatingDriver(false);
+    }
   }
 
   if (loading) {
@@ -431,13 +506,23 @@ export function AdminDashboard() {
                   متابعة العدادات والسائقين وحالة غيار الزيت
                 </p>
               </div>
-              <button
-                onClick={() => setShowAddCar((v) => !v)}
-                className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl transition"
-              >
-                <Plus className="w-4 h-4" />
-                <span>إضافة سيارة</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openAddDriverModal}
+                  className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl transition"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>إضافة سائق</span>
+                </button>
+                <button
+                  onClick={() => setShowAddCar((v) => !v)}
+                  className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl transition"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>إضافة سيارة</span>
+                </button>
+              </div>
             </div>
 
             {showAddCar && (
@@ -561,6 +646,20 @@ export function AdminDashboard() {
                         className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
                       />
                       <input
+                        type="password"
+                        minLength={8}
+                        placeholder="كلمة مرور السائق (8 أحرف على الأقل)"
+                        value={newCar.driver_password}
+                        onChange={(e) =>
+                          setNewCar({
+                            ...newCar,
+                            driver_password: e.target.value,
+                          })
+                        }
+                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                        required
+                      />
+                      <input
                         type="number"
                         min="0"
                         placeholder="العهدة المبدئية ج.م (اختياري)"
@@ -571,7 +670,7 @@ export function AdminDashboard() {
                             initial_custody: e.target.value,
                           })
                         }
-                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm col-span-2"
                       />
                     </div>
                   )}
@@ -679,6 +778,7 @@ export function AdminDashboard() {
                           setAssignCarId(car.id);
                           setAssignDriverName('');
                           setAssignDriverPhone('');
+                          setAssignDriverPassword('');
                         }}
                         className="text-xs font-bold text-blue-600 hover:underline"
                       >
@@ -707,6 +807,15 @@ export function AdminDashboard() {
                         onChange={(e) => setAssignDriverPhone(e.target.value)}
                         className="w-32 px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
                       />
+                      <input
+                        type="password"
+                        minLength={8}
+                        placeholder="كلمة المرور (8+ أحرف)"
+                        value={assignDriverPassword}
+                        onChange={(e) => setAssignDriverPassword(e.target.value)}
+                        className="w-36 px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
+                        required
+                      />
                       <button
                         type="submit"
                         className="bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-xl"
@@ -725,6 +834,44 @@ export function AdminDashboard() {
                 </div>
               ))}
             </div>
+
+            {/* Drivers List */}
+            <section className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  قائمة السائقين ({drivers.length})
+                </h3>
+              </div>
+
+              {drivers.length === 0 ? (
+                <p className="text-xs text-slate-400">لا يوجد سائقون مسجلون بعد.</p>
+              ) : (
+                <div className="space-y-2">
+                  {drivers.map((drv) => (
+                    <div
+                      key={drv.id}
+                      className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900">{drv.name}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          @{drv.username} • {drv.car_plate || 'بدون سيارة'}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-full font-bold text-[11px] ${
+                          drv.is_active
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-red-100 text-red-700'
+                        }`}
+                      >
+                        {drv.is_active ? 'نشط' : 'معطّل'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
 
@@ -788,19 +935,54 @@ export function AdminDashboard() {
                       {formatNumber(trip.new_odometer)}
                     </span>
                     {trip.odometer_image_url && (
-                      <a
-                        href={trip.odometer_image_url}
-                        target="_blank"
-                        rel="noreferrer"
+                      <ProtectedImageLink
+                        url={trip.odometer_image_url}
+                        label="صورة العداد"
                         className="text-blue-600 font-bold underline"
-                      >
-                        صورة العداد
-                      </a>
+                      />
                     )}
                   </div>
                 </div>
               ))}
             </div>
+
+            {/* Drivers List */}
+            <section className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  قائمة السائقين ({drivers.length})
+                </h3>
+              </div>
+
+              {drivers.length === 0 ? (
+                <p className="text-xs text-slate-400">لا يوجد سائقون مسجلون بعد.</p>
+              ) : (
+                <div className="space-y-2">
+                  {drivers.map((drv) => (
+                    <div
+                      key={drv.id}
+                      className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900">{drv.name}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          @{drv.username} • {drv.car_plate || 'بدون سيارة'}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-full font-bold text-[11px] ${
+                          drv.is_active
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-red-100 text-red-700'
+                        }`}
+                      >
+                        {drv.is_active ? 'نشط' : 'معطّل'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
 
@@ -861,14 +1043,11 @@ export function AdminDashboard() {
                           فاتورة: {exp.invoice_number || (exp.has_receipt ? 'مرفقة' : '-')}
                         </span>
                         {exp.receipt_image_url && (
-                          <a
-                            href={exp.receipt_image_url}
-                            target="_blank"
-                            rel="noreferrer"
+                          <ProtectedImageLink
+                            url={exp.receipt_image_url}
+                            label="عرض الصورة"
                             className="text-emerald-600 font-bold underline"
-                          >
-                            عرض الصورة
-                          </a>
+                          />
                         )}
                       </div>
                     </div>
@@ -885,6 +1064,44 @@ export function AdminDashboard() {
                 </div>
               ))}
             </div>
+
+            {/* Drivers List */}
+            <section className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  قائمة السائقين ({drivers.length})
+                </h3>
+              </div>
+
+              {drivers.length === 0 ? (
+                <p className="text-xs text-slate-400">لا يوجد سائقون مسجلون بعد.</p>
+              ) : (
+                <div className="space-y-2">
+                  {drivers.map((drv) => (
+                    <div
+                      key={drv.id}
+                      className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900">{drv.name}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          @{drv.username} • {drv.car_plate || 'بدون سيارة'}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-full font-bold text-[11px] ${
+                          drv.is_active
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-red-100 text-red-700'
+                        }`}
+                      >
+                        {drv.is_active ? 'نشط' : 'معطّل'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
 
@@ -1105,6 +1322,160 @@ export function AdminDashboard() {
           </div>
         )}
       </main>
+
+      {/* Add Driver Modal */}
+      {showAddDriver && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4"
+          onClick={closeAddDriverModal}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <UserPlus className="w-5 h-5 text-blue-600" />
+                <span>إضافة سائق جديد</span>
+              </h3>
+              <button
+                type="button"
+                onClick={closeAddDriverModal}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {createdDriverUsername ? (
+              <div className="space-y-4">
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
+                    <CheckCircle2 className="w-5 h-5 shrink-0" />
+                    <span>تم إنشاء حساب السائق بنجاح</span>
+                  </div>
+                  <div className="text-xs text-slate-700">
+                    اسم المستخدم:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {createdDriverUsername}
+                    </strong>
+                  </div>
+                  <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                    سجّل بيانات الدخول، كلمة المرور لن تظهر مرة أخرى
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={closeAddDriverModal}
+                  className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                >
+                  إغلاق
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleCreateDriver} className="space-y-3">
+                {driverModalError && (
+                  <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-xl text-xs font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{driverModalError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    الاسم
+                  </label>
+                  <input
+                    type="text"
+                    minLength={2}
+                    maxLength={60}
+                    placeholder="مثال: علي حسن"
+                    value={newDriver.name}
+                    onChange={(e) =>
+                      setNewDriver({ ...newDriver, name: e.target.value })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    اسم المستخدم
+                  </label>
+                  <input
+                    type="text"
+                    minLength={3}
+                    maxLength={30}
+                    placeholder="مثال: ahmed hamdy أو احمد حمدى"
+                    value={newDriver.username}
+                    onChange={(e) =>
+                      setNewDriver({ ...newDriver, username: e.target.value })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    كلمة المرور (8 أحرف على الأقل)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showDriverPassword ? 'text' : 'password'}
+                      minLength={8}
+                      placeholder="••••••••"
+                      value={newDriver.password}
+                      onChange={(e) =>
+                        setNewDriver({ ...newDriver, password: e.target.value })
+                      }
+                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowDriverPassword((v) => !v)}
+                      className="absolute left-3 top-2.5 text-slate-400 hover:text-slate-600"
+                      aria-label={
+                        showDriverPassword
+                          ? 'إخفاء كلمة المرور'
+                          : 'إظهار كلمة المرور'
+                      }
+                    >
+                      {showDriverPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={creatingDriver}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                  >
+                    {creatingDriver ? 'جاري الحفظ...' : 'حفظ السائق'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeAddDriverModal}
+                    disabled={creatingDriver}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Bottom Navigation Bar (Matching Canvas 5-tab bar) */}
       <nav className="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 shadow-lg z-30">

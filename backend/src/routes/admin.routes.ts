@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { PoolClient } from 'pg';
+import { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
 import { pool, withTransaction } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
 import { computeOilMetrics } from '../utils/calculations';
+import { AppError } from '../utils/errors';
 
 const router = Router();
 
@@ -106,11 +108,109 @@ interface DriverAssignmentBody {
   driver_name?: unknown;
   driver_phone?: unknown;
   driver_username?: unknown;
+  driver_password?: unknown;
   initial_custody?: unknown;
 }
 
+const driverPasswordSchema = z
+  .string('كلمة مرور السائق مطلوبة.')
+  .min(8, 'كلمة مرور السائق يجب ألا تقل عن 8 أحرف.');
+
+const createDriverSchema = z.object({
+  name: z
+    .string('يرجى إدخال اسم السائق.')
+    .trim()
+    .min(2, 'اسم السائق يجب أن يكون حرفين على الأقل.')
+    .max(60, 'اسم السائق يجب ألا يتجاوز 60 حرفًا.'),
+  username: z
+    .string('يرجى إدخال اسم المستخدم.')
+    .trim()
+    .transform((val) => val.replace(/\s+/g, ' ').toLowerCase())
+    .pipe(
+      z
+        .string()
+        .min(3, 'اسم المستخدم يجب أن يكون 3 أحرف على الأقل.')
+        .max(30, 'اسم المستخدم يجب ألا يتجاوز 30 حرفًا.')
+        .regex(
+          /^[a-z0-9\u0600-\u06FF._ -]+$/,
+          'اسم المستخدم يمكن أن يحتوي على حروف عربية أو إنجليزية أو أرقام أو مسافات أو (. _ -).'
+        )
+    ),
+  password: driverPasswordSchema,
+});
+
+const driverIdParamSchema = z.coerce.number().int().positive();
+const toggleDriverActiveSchema = z.object({
+  isActive: z.boolean(),
+});
+
+interface CreatedDriverRecord {
+  id: number;
+  name: string;
+  username: string;
+  role: 'driver';
+  is_active: boolean;
+}
+
 /**
- * يربط السيارة بسائق موجود أو ينشئ حساب سائق جديد بالاسم ورقم الهاتف.
+ * دالة موحدة لإنشاء حساب سائق جديد بدور 'driver' فقط مع تشفير كلمة المرور والتحقق من التفرد.
+ */
+async function createDriverRecord(
+  db: Pool | PoolClient,
+  input: {
+    name: unknown;
+    username: unknown;
+    password: unknown;
+    phone?: string | null;
+    initialCustody?: number;
+  }
+): Promise<CreatedDriverRecord> {
+  const parsed = createDriverSchema.safeParse({
+    name: input.name,
+    username: input.username,
+    password: input.password,
+  });
+
+  if (!parsed.success) {
+    throw new AppError(
+      400,
+      parsed.error.issues[0]?.message || 'بيانات السائق غير صالحة.'
+    );
+  }
+
+  const { name, username, password } = parsed.data;
+
+  const existing = await db.query(
+    'SELECT 1 FROM users WHERE LOWER(username) = $1 LIMIT 1',
+    [username]
+  );
+  if (existing.rows.length > 0) {
+    throw new AppError(409, 'اسم المستخدم مستخدم بالفعل');
+  }
+
+  const passwordHash = await bcrypt.hash(password, 10);
+  const custodyCode = `PETTY-${Math.floor(200 + Math.random() * 799)}`;
+  const initialCustody = Math.max(0, Number(input.initialCustody ?? 0) || 0);
+
+  try {
+    const userRes = await db.query<CreatedDriverRecord>(
+      `INSERT INTO users (name, username, password_hash, role, phone, custody_code, initial_custody)
+       VALUES ($1, $2, $3, 'driver', $4, $5, $6)
+       RETURNING id, name, username, role, is_active`,
+      [name, username, passwordHash, input.phone ?? null, custodyCode, initialCustody]
+    );
+    return userRes.rows[0];
+  } catch (err) {
+    const pgErr = err as { code?: string };
+    if (pgErr?.code === '23505') {
+      throw new AppError(409, 'اسم المستخدم مستخدم بالفعل');
+    }
+    throw err;
+  }
+}
+
+/**
+ * يربط السيارة بسائق موجود أو ينشئ حساب سائق جديد عبر الدالة الموحدة.
  */
 async function resolveOrCreateDriver(
   client: PoolClient,
@@ -132,17 +232,16 @@ async function resolveOrCreateDriver(
   const rawUsername = String(body.driver_username ?? '').trim().toLowerCase();
   const username = rawUsername || `drv_${Date.now().toString(36)}`;
   const initialCustody = Math.max(0, Number(body.initial_custody ?? 0) || 0);
-  const passwordHash = await bcrypt.hash('123456', 10);
-  const custodyCode = `PETTY-${Math.floor(200 + Math.random() * 799)}`;
 
-  const userRes = await client.query<{ id: number }>(
-    `INSERT INTO users (name, username, password_hash, role, phone, custody_code, initial_custody)
-     VALUES ($1, $2, $3, 'driver', $4, $5, $6)
-     RETURNING id`,
-    [driverName, username, passwordHash, driverPhone, custodyCode, initialCustody]
-  );
+  const created = await createDriverRecord(client, {
+    name: driverName,
+    username,
+    password: body.driver_password,
+    phone: driverPhone,
+    initialCustody,
+  });
 
-  return userRes.rows[0].id;
+  return created.id;
 }
 
 router.post('/cars', async (req, res) => {
@@ -182,6 +281,10 @@ router.post('/cars', async (req, res) => {
 
     res.status(201).json({ car: { ...car, ...computeOilMetrics(car) } });
   } catch (err) {
+    if (err instanceof AppError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     console.error('Create car error:', err);
     res.status(400).json({ error: 'تعذر إضافة السيارة (تأكد من عدم تكرار الكود أو اللوحة أو اسم المستخدم).' });
   }
@@ -225,8 +328,95 @@ router.patch('/cars/:id/driver', async (req, res) => {
 
     res.json({ car: { ...car, ...computeOilMetrics(car) } });
   } catch (err) {
+    if (err instanceof AppError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     console.error('Assign driver error:', err);
     res.status(400).json({ error: 'تعذر تخصيص السائق للسيارة.' });
+  }
+});
+
+router.patch('/drivers/:id/active', async (req, res, next) => {
+  try {
+    const idResult = driverIdParamSchema.safeParse(req.params.id);
+    const bodyResult = toggleDriverActiveSchema.safeParse(req.body);
+
+    if (!idResult.success || !bodyResult.success) {
+      res.status(400).json({ error: 'معرف السائق أو حالة التفعيل غير صالحة.' });
+      return;
+    }
+
+    const driverId = idResult.data;
+    const { isActive } = bodyResult.data;
+
+    if (driverId === req.user!.userId) {
+      res.status(400).json({ error: 'لا يمكنك تعطيل حسابك الشخصي.' });
+      return;
+    }
+
+    const result = await pool.query(
+      `UPDATE users
+       SET is_active = $1
+       WHERE id = $2 AND role = 'driver'
+       RETURNING id, name, username, role, is_active`,
+      [isActive, driverId]
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({ error: 'السائق غير موجود.' });
+      return;
+    }
+
+    res.json({ driver: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/drivers', async (_req, res, next) => {
+  try {
+    const result = await pool.query<{
+      id: number;
+      name: string;
+      username: string;
+      is_active: boolean;
+      car_plate: string | null;
+    }>(
+      `SELECT
+         u.id,
+         u.name,
+         u.username,
+         u.is_active,
+         (
+           SELECT c.plate_number
+           FROM cars c
+           WHERE c.driver_id = u.id
+           ORDER BY c.id ASC
+           LIMIT 1
+         ) AS car_plate
+       FROM users u
+       WHERE u.role = 'driver'
+       ORDER BY u.id ASC`
+    );
+
+    res.json({ drivers: result.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/drivers', async (req, res, next) => {
+  try {
+    const driver = await createDriverRecord(pool, {
+      name: req.body?.name,
+      username: req.body?.username,
+      password: req.body?.password,
+    });
+
+    res.status(201).json(driver);
+  } catch (err) {
+    next(err);
   }
 });
 

@@ -1,7 +1,12 @@
 import { Router } from 'express';
 import { pool, withTransaction } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
-import { uploadImage } from '../middleware/upload';
+import {
+  deleteUploadedFileBestEffort,
+  SavedImage,
+  saveValidatedImage,
+  uploadImage,
+} from '../middleware/upload';
 import { computeOilMetrics, isValidExpenseCategory } from '../utils/calculations';
 
 const router = Router();
@@ -114,7 +119,8 @@ router.get('/dashboard', async (req, res) => {
   }
 });
 
-router.post('/trips', uploadImage.single('odometerImage'), async (req, res) => {
+router.post('/trips', uploadImage.single('odometerImage'), async (req, res, next) => {
+  let savedImage: SavedImage | null = null;
   try {
     const driverId = req.user!.userId;
     const routeFrom = String(req.body?.routeFrom ?? '').trim();
@@ -131,7 +137,10 @@ router.post('/trips', uploadImage.single('odometerImage'), async (req, res) => {
       return;
     }
 
-    const odometerImageUrl = req.file ? `/uploads/${req.file.filename}` : null;
+    if (req.file) {
+      savedImage = await saveValidatedImage(req.file);
+    }
+    const odometerImageUrl = savedImage ? savedImage.url : null;
 
     const outcome = await withTransaction(async (client) => {
       const carRes = await client.query<CarRow>(
@@ -175,18 +184,20 @@ router.post('/trips', uploadImage.single('odometerImage'), async (req, res) => {
     });
 
     if (!outcome.ok) {
+      await deleteUploadedFileBestEffort(savedImage?.filePath);
       res.status(outcome.errorStatus).json({ error: outcome.error });
       return;
     }
 
     res.status(201).json({ trip: outcome.trip, car: outcome.car });
   } catch (err) {
-    console.error('Create trip error:', err);
-    res.status(500).json({ error: 'تعذر تسجيل الرحلة.' });
+    await deleteUploadedFileBestEffort(savedImage?.filePath);
+    next(err);
   }
 });
 
-router.post('/expenses', uploadImage.single('receiptImage'), async (req, res) => {
+router.post('/expenses', uploadImage.single('receiptImage'), async (req, res, next) => {
+  let savedImage: SavedImage | null = null;
   try {
     const driverId = req.user!.userId;
     const category = String(req.body?.category ?? '').trim();
@@ -204,7 +215,10 @@ router.post('/expenses', uploadImage.single('receiptImage'), async (req, res) =>
       return;
     }
 
-    const receiptImageUrl = req.file ? `/uploads/${req.file.filename}` : null;
+    if (req.file) {
+      savedImage = await saveValidatedImage(req.file);
+    }
+    const receiptImageUrl = savedImage ? savedImage.url : null;
 
     const outcome = await withTransaction(async (client) => {
       const userRes = await client.query<{ id: number; initial_custody: string }>(
@@ -270,6 +284,7 @@ router.post('/expenses', uploadImage.single('receiptImage'), async (req, res) =>
     });
 
     if (!outcome.ok) {
+      await deleteUploadedFileBestEffort(savedImage?.filePath);
       res.status(outcome.errorStatus).json({ error: outcome.error });
       return;
     }
@@ -277,8 +292,8 @@ router.post('/expenses', uploadImage.single('receiptImage'), async (req, res) =>
     const custody = await getDriverCustodySummary(driverId);
     res.status(201).json({ expense: outcome.expense, car: outcome.car, custody });
   } catch (err) {
-    console.error('Create expense error:', err);
-    res.status(500).json({ error: 'تعذر تسجيل المصروف.' });
+    await deleteUploadedFileBestEffort(savedImage?.filePath);
+    next(err);
   }
 });
 

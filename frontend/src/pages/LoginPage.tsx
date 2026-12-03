@@ -1,13 +1,6 @@
 import React, { useState } from 'react';
-import { Truck, ShieldCheck, User, Lock, AlertCircle } from 'lucide-react';
+import { Truck, User, Lock, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-
-const QUICK_ACCOUNTS = [
-  { label: 'حساب الإدارة', username: 'admin', roleLabel: 'إدارة الأسطول' },
-  { label: 'أحمد عبد الله (سائق)', username: 'ahmed', roleLabel: 'ق ب د 1234' },
-  { label: 'محمود حسن (سائق)', username: 'mahmoud', roleLabel: 'م ن ر 5678' },
-  { label: 'إبراهيم فرج (سائق)', username: 'ibrahim', roleLabel: 'س و ج 9102' },
-];
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -27,12 +20,6 @@ export function LoginPage() {
     } finally {
       setSubmitting(false);
     }
-  }
-
-  function fillQuickAccount(user: string) {
-    setUsername(user);
-    setPassword('123456');
-    setError(null);
   }
 
   return (
@@ -99,26 +86,6 @@ export function LoginPage() {
           >
             {submitting ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول'}
           </button>
-
-          <div className="pt-4 border-t border-slate-100">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 mb-2.5">
-              <ShieldCheck className="w-4 h-4 text-blue-600" />
-              <span>حسابات تجريبية سريعة (كلمة المرور: 123456)</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {QUICK_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.username}
-                  type="button"
-                  onClick={() => fillQuickAccount(acc.username)}
-                  className="text-right p-2.5 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50/60 transition"
-                >
-                  <div className="text-xs font-bold text-slate-800">{acc.label}</div>
-                  <div className="text-[11px] text-slate-500">{acc.roleLabel}</div>
-                </button>
-              ))}
-            </div>
-          </div>
         </form>
       </div>
     </div>

@@ -13,6 +13,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
+import { ProtectedImageLink } from '../components/ProtectedImageLink';
 import { useAuth } from '../context/AuthContext';
 import { DriverDashboardData, ExpenseCategory } from '../types';
 import { formatCurrency, formatDateArabic, formatNumber } from '../utils/format';
@@ -175,7 +176,7 @@ export function DriverDashboard() {
                 أهلاً، {data?.driver.name}
               </h1>
               <p className="text-xs text-slate-300">
-                {car ? `${car.plate_number} • ${car.model}` : 'لا توجد سيارة مخصصة'}
+                {car ? `${car.plate_number} • ${car.model}` : 'لم يتم تخصيص سيارة لك بعد'}
               </p>
             </div>
           </div>
@@ -209,6 +210,13 @@ export function DriverDashboard() {
         )}
 
         {/* Driver KPI Summary Cards */}
+        {data && !car && (
+          <div className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 text-sm font-semibold">
+            <Truck className="w-4 h-4 shrink-0" />
+            <span>لم يتم تخصيص سيارة لك بعد</span>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
             <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
@@ -402,7 +410,7 @@ export function DriverDashboard() {
                 </span>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   className="hidden"
                   onChange={(e) => setOdometerFile(e.target.files?.[0] ?? null)}
                 />
@@ -501,7 +509,7 @@ export function DriverDashboard() {
                 </span>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
                   className="hidden"
                   onChange={(e) => setReceiptFile(e.target.files?.[0] ?? null)}
                 />
@@ -544,14 +552,11 @@ export function DriverDashboard() {
                         {formatDateArabic(trip.created_at)}
                       </div>
                       {trip.odometer_image_url && (
-                        <a
-                          href={trip.odometer_image_url}
-                          target="_blank"
-                          rel="noreferrer"
+                        <ProtectedImageLink
+                          url={trip.odometer_image_url}
+                          label="عرض صورة العداد"
                           className="text-[11px] text-blue-600 font-semibold underline mt-1 inline-block"
-                        >
-                          عرض صورة العداد
-                        </a>
+                        />
                       )}
                     </div>
                     <span className="text-sm font-extrabold text-blue-600 shrink-0">
@@ -590,14 +595,11 @@ export function DriverDashboard() {
                       {formatDateArabic(exp.created_at)}
                     </div>
                     {exp.receipt_image_url && (
-                      <a
-                        href={exp.receipt_image_url}
-                        target="_blank"
-                        rel="noreferrer"
+                      <ProtectedImageLink
+                        url={exp.receipt_image_url}
+                        label="عرض صورة الفاتورة"
                         className="text-[11px] text-emerald-600 font-semibold underline mt-1 inline-block"
-                      >
-                        عرض صورة الفاتورة
-                      </a>
+                      />
                     )}
                   </div>
                   <span className="text-sm font-extrabold text-emerald-700 shrink-0">

@@ -16,10 +16,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const handleUnauthorized = () => {
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('arabity:unauthorized', handleUnauthorized);
+
     const token = getToken();
     if (!token) {
       setLoading(false);
-      return;
+      return () => {
+        window.removeEventListener('arabity:unauthorized', handleUnauthorized);
+      };
     }
 
     apiRequest<{ user: AuthUser }>('/api/auth/me')
@@ -29,6 +37,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
       })
       .finally(() => setLoading(false));
+
+    return () => {
+      window.removeEventListener('arabity:unauthorized', handleUnauthorized);
+    };
   }, []);
 
   async function login(username: string, password: string) {

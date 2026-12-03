@@ -107,3 +107,11 @@ export interface AdminCustodyItem extends CustodySummary {
   plate_number: string | null;
   car_model: string | null;
 }
+
+export interface AdminDriverItem {
+  id: number;
+  name: string;
+  username: string;
+  is_active: boolean;
+  car_plate: string | null;
+}

@@ -17,9 +17,13 @@ const useSsl =
   process.env.DB_SSL === 'true' ||
   (Boolean(connectionString) && !isLocalhost && process.env.DB_SSL !== 'false');
 
+// تحذير أمني: القيمة الافتراضية false لتعطيل التحقق الصارم من شهادة SSL مع بعض مزودي Pooler في التطوير؛
+// يُنصح بضبط DB_SSL_REJECT_UNAUTHORIZED=true مع شهادة موثوقة في بيئة الإنتاج لتجنب هجمات MITM.
+const rejectUnauthorized = process.env.DB_SSL_REJECT_UNAUTHORIZED === 'true';
+
 export const pool = new Pool({
   connectionString,
-  ssl: useSsl ? { rejectUnauthorized: false } : false,
+  ssl: useSsl ? { rejectUnauthorized } : false,
 });
 
 /**

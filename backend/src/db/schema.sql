@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS users (
   phone TEXT,
   custody_code TEXT,
   initial_custody NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -34,6 +35,9 @@ CREATE TABLE IF NOT EXISTS trips (
   previous_odometer INTEGER NOT NULL,
   new_odometer INTEGER NOT NULL,
   distance_km INTEGER NOT NULL CHECK (distance_km >= 0),
+  trip_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  purpose TEXT,
+  fuel_liters NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (fuel_liters >= 0),
   odometer_image_url TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
