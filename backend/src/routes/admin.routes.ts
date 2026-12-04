@@ -4,7 +4,7 @@ import { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { pool, withTransaction } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
-import { computeOilMetrics } from '../utils/calculations';
+import { computeOilMetrics, isValidExpenseCategory } from '../utils/calculations';
 import { AppError } from '../utils/errors';
 
 const router = Router();
@@ -29,34 +29,84 @@ interface AdminCarRow {
 
 router.get('/overview', async (_req, res) => {
   try {
-    const [carsRes, tripsSumRes, expensesSumRes, custodySumRes, recentTripsRes] =
-      await Promise.all([
-        pool.query<AdminCarRow>('SELECT * FROM cars'),
-        pool.query<{ total_distance: string }>(
-          'SELECT COALESCE(SUM(distance_km), 0) AS total_distance FROM trips'
-        ),
-        pool.query<{ total_expenses: string }>(
-          'SELECT COALESCE(SUM(amount), 0) AS total_expenses FROM expenses'
-        ),
-        pool.query<{ total_initial: string; total_spent: string }>(
-          `SELECT
-             COALESCE((SELECT SUM(initial_custody) FROM users WHERE role = 'driver'), 0) AS total_initial,
-             COALESCE((SELECT SUM(amount) FROM expenses WHERE payment_source = 'عهدة السائق'), 0) AS total_spent`
-        ),
-        pool.query(
-          `SELECT t.*, c.plate_number, c.model, u.name AS driver_name
-           FROM trips t
-           JOIN cars c ON c.id = t.car_id
-           JOIN users u ON u.id = t.driver_id
-           ORDER BY t.created_at DESC
-           LIMIT 6`
-        ),
-      ]);
+    const [
+      carsRes,
+      tripsSumRes,
+      expensesSumRes,
+      custodySumRes,
+      recentTripsRes,
+      fuelAnalyticsRes,
+    ] = await Promise.all([
+      pool.query<AdminCarRow & { driver_is_active: boolean | null }>(
+        `SELECT c.*, u.is_active AS driver_is_active
+         FROM cars c
+         LEFT JOIN users u ON u.id = c.driver_id`
+      ),
+      pool.query<{ total_distance: string; total_trips: string }>(
+        'SELECT COALESCE(SUM(distance_km), 0) AS total_distance, COUNT(*) AS total_trips FROM trips'
+      ),
+      pool.query<{ total_expenses: string }>(
+        'SELECT COALESCE(SUM(amount), 0) AS total_expenses FROM expenses'
+      ),
+      pool.query<{ total_initial: string; total_spent: string }>(
+        `SELECT
+           COALESCE((SELECT SUM(initial_custody) FROM users WHERE role = 'driver'), 0) AS total_initial,
+           COALESCE((SELECT SUM(amount) FROM expenses WHERE payment_source = 'عهدة السائق'), 0) AS total_spent`
+      ),
+      pool.query(
+        `SELECT t.*, c.plate_number, c.model, u.name AS driver_name
+         FROM trips t
+         JOIN cars c ON c.id = t.car_id
+         JOIN users u ON u.id = t.driver_id
+         ORDER BY t.created_at DESC
+         LIMIT 6`
+      ),
+      pool.query<{
+        car_id: number;
+        code: string;
+        plate_number: string;
+        model: string;
+        fuel_type: string;
+        total_distance_km: string;
+        total_fuel_liters: string;
+        total_fuel_cost: string;
+      }>(
+        `SELECT
+           c.id AS car_id,
+           c.code,
+           c.plate_number,
+           c.model,
+           c.fuel_type,
+           COALESCE(t_agg.total_distance_km, 0) AS total_distance_km,
+           COALESCE(t_agg.total_fuel_liters, 0) AS total_fuel_liters,
+           COALESCE(e_agg.total_fuel_cost, 0) AS total_fuel_cost
+         FROM cars c
+         LEFT JOIN (
+           SELECT car_id,
+                  SUM(distance_km) AS total_distance_km,
+                  SUM(fuel_liters) AS total_fuel_liters
+           FROM trips
+           GROUP BY car_id
+         ) t_agg ON t_agg.car_id = c.id
+         LEFT JOIN (
+           SELECT car_id,
+                  SUM(amount) AS total_fuel_cost
+           FROM expenses
+           WHERE category = 'وقود'
+           GROUP BY car_id
+         ) e_agg ON e_agg.car_id = c.id
+         ORDER BY c.id ASC`
+      ),
+    ]);
 
     const enrichedCars = carsRes.rows.map((car) => ({
       ...car,
       ...computeOilMetrics(car),
     }));
+
+    const activeCarsCount = carsRes.rows.filter(
+      (c) => c.driver_id !== null && c.driver_is_active === true
+    ).length;
 
     const carsNeedingOil = enrichedCars.filter(
       (c) => c.oil_status === 'warning' || c.oil_status === 'overdue'
@@ -65,16 +115,47 @@ router.get('/overview', async (_req, res) => {
     const totalInitial = Number(custodySumRes.rows[0]?.total_initial ?? 0);
     const totalCustodySpent = Number(custodySumRes.rows[0]?.total_spent ?? 0);
 
+    const fuelAnalytics = fuelAnalyticsRes.rows.map((row) => {
+      const totalDistanceKm = Number(row.total_distance_km);
+      const totalFuelLiters = Number(row.total_fuel_liters);
+      const totalFuelCost = Number(row.total_fuel_cost);
+
+      const litersPer100Km =
+        totalDistanceKm > 0 && totalFuelLiters > 0
+          ? Number(((totalFuelLiters / totalDistanceKm) * 100).toFixed(1))
+          : null;
+      const costPerKm =
+        totalDistanceKm > 0 && totalFuelCost > 0
+          ? Number((totalFuelCost / totalDistanceKm).toFixed(2))
+          : null;
+
+      return {
+        car_id: row.car_id,
+        code: row.code,
+        plate_number: row.plate_number,
+        model: row.model,
+        fuel_type: row.fuel_type,
+        total_distance_km: totalDistanceKm,
+        total_fuel_liters: totalFuelLiters,
+        total_fuel_cost: totalFuelCost,
+        liters_per_100km: litersPer100Km,
+        cost_per_km: costPerKm,
+      };
+    });
+
     res.json({
       kpis: {
         total_cars: enrichedCars.length,
+        active_cars_count: activeCarsCount,
         total_distance_km: Number(tripsSumRes.rows[0]?.total_distance ?? 0),
+        total_trips_count: Number(tripsSumRes.rows[0]?.total_trips ?? 0),
         total_expenses: Number(expensesSumRes.rows[0]?.total_expenses ?? 0),
         total_remaining_custody: totalInitial - totalCustodySpent,
         cars_needing_oil_count: carsNeedingOil.length,
       },
       oil_alerts: carsNeedingOil,
       recent_trips: recentTripsRes.rows,
+      fuel_analytics: fuelAnalytics,
     });
   } catch (err) {
     console.error('Admin overview error:', err);
@@ -472,6 +553,153 @@ router.get('/trips', async (req, res) => {
   }
 });
 
+router.post('/trips', async (req, res) => {
+  try {
+    const carId = Number(req.body?.carId);
+    const requestedDriverId =
+      req.body?.driverId !== undefined && req.body?.driverId !== null && req.body?.driverId !== ''
+        ? Number(req.body.driverId)
+        : null;
+    const routeFrom = String(req.body?.routeFrom ?? '').trim();
+    const routeTo = String(req.body?.routeTo ?? '').trim();
+    const previousOdometerInput =
+      req.body?.previousOdometer !== undefined &&
+      req.body?.previousOdometer !== null &&
+      req.body?.previousOdometer !== ''
+        ? Number(req.body.previousOdometer)
+        : null;
+    const newOdometer = Number(req.body?.newOdometer);
+    const fuelLiters =
+      req.body?.fuelLiters !== undefined && req.body?.fuelLiters !== ''
+        ? Number(req.body.fuelLiters)
+        : 0;
+    const purpose = String(req.body?.purpose ?? '').trim() || null;
+    const rawTripDate = String(req.body?.tripDate ?? '').trim();
+    const tripDate = rawTripDate || null;
+
+    if (!Number.isInteger(carId) || carId <= 0) {
+      res.status(400).json({ error: 'يرجى اختيار السيارة.' });
+      return;
+    }
+
+    if (tripDate && !/^\d{4}-\d{2}-\d{2}$/.test(tripDate)) {
+      res.status(400).json({ error: 'صيغة تاريخ الرحلة غير صحيحة.' });
+      return;
+    }
+
+    if (!routeFrom || !routeTo) {
+      res.status(400).json({ error: 'يرجى إدخال نقطة الانطلاق والوجهة المقصودة.' });
+      return;
+    }
+
+    if (
+      previousOdometerInput !== null &&
+      (!Number.isInteger(previousOdometerInput) || previousOdometerInput < 0)
+    ) {
+      res.status(400).json({ error: 'يرجى إدخال قراءة عداد البداية بشكل صحيح.' });
+      return;
+    }
+
+    if (!Number.isInteger(newOdometer) || newOdometer < 0) {
+      res.status(400).json({ error: 'يرجى إدخال قراءة عداد النهاية بشكل صحيح.' });
+      return;
+    }
+
+    if (!Number.isFinite(fuelLiters) || fuelLiters < 0) {
+      res.status(400).json({ error: 'يرجى إدخال كمية وقود صحيحة (صفر أو أكثر).' });
+      return;
+    }
+
+    const outcome = await withTransaction(async (client) => {
+      const carRes = await client.query<AdminCarRow>(
+        'SELECT * FROM cars WHERE id = $1 FOR UPDATE',
+        [carId]
+      );
+      const car = carRes.rows[0];
+      if (!car) {
+        return { ok: false, errorStatus: 404, error: 'السيارة غير موجودة.' } as const;
+      }
+
+      const driverId = requestedDriverId ?? car.driver_id;
+      if (!driverId || !Number.isInteger(driverId)) {
+        return {
+          ok: false,
+          errorStatus: 400,
+          error: 'السيارة غير مخصصة لسائق حاليًا. يرجى تخصيص سائق للسيارة أولًا.',
+        } as const;
+      }
+
+      const driverCheck = await client.query<{ id: number }>(
+        `SELECT id FROM users WHERE id = $1 AND role = 'driver'`,
+        [driverId]
+      );
+      if (driverCheck.rows.length === 0) {
+        return { ok: false, errorStatus: 404, error: 'السائق المحدد غير موجود.' } as const;
+      }
+
+      const startOdometer = previousOdometerInput ?? car.current_odometer;
+
+      if (newOdometer < startOdometer) {
+        return {
+          ok: false,
+          errorStatus: 400,
+          error: `قراءة عداد النهاية (${newOdometer.toLocaleString('en-US')}) لا يمكن أن تكون أقل من عداد البداية (${startOdometer.toLocaleString('en-US')}).`,
+        } as const;
+      }
+
+      if (newOdometer < car.current_odometer) {
+        return {
+          ok: false,
+          errorStatus: 400,
+          error: `قراءة العداد النهاية (${newOdometer.toLocaleString('en-US')}) لا يمكن أن تكون أقل من العداد الحالي للسيارة (${car.current_odometer.toLocaleString('en-US')}).`,
+        } as const;
+      }
+
+      const distanceKm = newOdometer - startOdometer;
+
+      const tripRes = await client.query(
+        `INSERT INTO trips (car_id, driver_id, route_from, route_to, previous_odometer, new_odometer, distance_km, trip_date, fuel_liters, purpose)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::date, CURRENT_DATE), $9, $10)
+         RETURNING *`,
+        [
+          car.id,
+          driverId,
+          routeFrom,
+          routeTo,
+          startOdometer,
+          newOdometer,
+          distanceKm,
+          tripDate,
+          fuelLiters,
+          purpose,
+        ]
+      );
+
+      const updatedCarRes = await client.query<AdminCarRow>(
+        'UPDATE cars SET current_odometer = $1 WHERE id = $2 RETURNING *',
+        [newOdometer, car.id]
+      );
+      const updatedCar = updatedCarRes.rows[0];
+
+      return {
+        ok: true,
+        trip: tripRes.rows[0],
+        car: { ...updatedCar, ...computeOilMetrics(updatedCar) },
+      } as const;
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.errorStatus).json({ error: outcome.error });
+      return;
+    }
+
+    res.status(201).json({ trip: outcome.trip, car: outcome.car });
+  } catch (err) {
+    console.error('Admin create trip error:', err);
+    res.status(500).json({ error: 'تعذر تسجيل قراءة العداد والرحلة.' });
+  }
+});
+
 router.get('/expenses', async (req, res) => {
   try {
     const category = String(req.query.category ?? '').trim();
@@ -503,6 +731,111 @@ router.get('/expenses', async (req, res) => {
   } catch (err) {
     console.error('Admin expenses error:', err);
     res.status(500).json({ error: 'تعذر تحميل سجل المصروفات.' });
+  }
+});
+
+router.post('/expenses', async (req, res) => {
+  try {
+    const carId = Number(req.body?.carId);
+    const requestedDriverId =
+      req.body?.driverId !== undefined && req.body?.driverId !== null && req.body?.driverId !== ''
+        ? Number(req.body.driverId)
+        : null;
+    const category = String(req.body?.category ?? '').trim();
+    const amount = Number(req.body?.amount);
+    const description = String(req.body?.description ?? '').trim() || null;
+    const invoiceNumber = String(req.body?.invoiceNumber ?? '').trim() || null;
+    const paymentSource =
+      req.body?.paymentSource === 'خزينة الشركة' ? 'خزينة الشركة' : 'عهدة السائق';
+
+    if (!Number.isInteger(carId) || carId <= 0) {
+      res.status(400).json({ error: 'يرجى اختيار السيارة.' });
+      return;
+    }
+
+    if (!isValidExpenseCategory(category)) {
+      res.status(400).json({ error: 'نوع المصروف غير صالح.' });
+      return;
+    }
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      res.status(400).json({ error: 'يرجى إدخال مبلغ مصروف أكبر من صفر.' });
+      return;
+    }
+
+    const outcome = await withTransaction(async (client) => {
+      const carRes = await client.query<AdminCarRow>(
+        'SELECT * FROM cars WHERE id = $1 FOR UPDATE',
+        [carId]
+      );
+      const car = carRes.rows[0];
+      if (!car) {
+        return { ok: false, errorStatus: 404, error: 'السيارة غير موجودة.' } as const;
+      }
+
+      const driverId = requestedDriverId ?? car.driver_id;
+      if (!driverId || !Number.isInteger(driverId)) {
+        return {
+          ok: false,
+          errorStatus: 400,
+          error: 'يرجى تحديد السائق لأن السيارة غير مخصصة لسائق حاليًا.',
+        } as const;
+      }
+
+      const userRes = await client.query<{ id: number; initial_custody: string }>(
+        `SELECT id, initial_custody FROM users WHERE id = $1 AND role = 'driver' FOR UPDATE`,
+        [driverId]
+      );
+      const driver = userRes.rows[0];
+      if (!driver) {
+        return { ok: false, errorStatus: 404, error: 'السائق المحدد غير موجود.' } as const;
+      }
+
+      if (paymentSource === 'عهدة السائق') {
+        const spentRes = await client.query<{ total_spent: string }>(
+          `SELECT COALESCE(SUM(amount), 0) AS total_spent
+           FROM expenses
+           WHERE driver_id = $1 AND payment_source = 'عهدة السائق'`,
+          [driverId]
+        );
+        const initialCustody = Number(driver.initial_custody);
+        const totalSpent = Number(spentRes.rows[0].total_spent);
+        const remaining = initialCustody - totalSpent;
+
+        if (amount > remaining) {
+          return {
+            ok: false,
+            errorStatus: 400,
+            error: `رصيد العهدة المتبقي (${remaining.toLocaleString('en-US')} ج.م) لا يكفي لتغطية هذا المصروف.`,
+          } as const;
+        }
+      }
+
+      const expenseRes = await client.query(
+        `INSERT INTO expenses (car_id, driver_id, category, amount, description, invoice_number, payment_source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING *`,
+        [car.id, driverId, category, amount, description, invoiceNumber, paymentSource]
+      );
+
+      return {
+        ok: true,
+        expense: {
+          ...expenseRes.rows[0],
+          amount: Number(expenseRes.rows[0].amount),
+        },
+      } as const;
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.errorStatus).json({ error: outcome.error });
+      return;
+    }
+
+    res.status(201).json({ expense: outcome.expense });
+  } catch (err) {
+    console.error('Admin create expense error:', err);
+    res.status(500).json({ error: 'تعذر تسجيل المصروف.' });
   }
 });
 

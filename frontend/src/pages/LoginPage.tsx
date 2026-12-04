@@ -1,20 +1,26 @@
 import React, { useState } from 'react';
-import { Truck, User, Lock, AlertCircle } from 'lucide-react';
+import { Truck, User, Lock, AlertCircle, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { UserRole } from '../types';
 
 export function LoginPage() {
   const { login } = useAuth();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [selectedRole, setSelectedRole] = useState<UserRole | null>('driver');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!selectedRole) {
+      setError('يرجى تحديد نوع الحساب أولًا.');
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
-      await login(username, password);
+      await login(username, password, selectedRole);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول.');
     } finally {
@@ -79,9 +85,49 @@ export function LoginPage() {
             </div>
           </div>
 
+          <div>
+            <label className="block text-sm font-semibold text-slate-700 mb-1.5">
+              نوع الحساب
+            </label>
+            <div
+              role="radiogroup"
+              aria-label="نوع الحساب"
+              className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedRole === 'admin'}
+                onClick={() => setSelectedRole('admin')}
+                className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-bold transition ${
+                  selectedRole === 'admin'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>Admin (الإدارة)</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedRole === 'driver'}
+                onClick={() => setSelectedRole('driver')}
+                className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-sm font-bold transition ${
+                  selectedRole === 'driver'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <User className="w-4 h-4 shrink-0" />
+                <span>Driver (السائق)</span>
+              </button>
+            </div>
+          </div>
+
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !selectedRole}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl transition shadow-md shadow-blue-600/20"
           >
             {submitting ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول'}

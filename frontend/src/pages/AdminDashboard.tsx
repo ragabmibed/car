@@ -20,6 +20,10 @@ import {
   Eye,
   EyeOff,
   X,
+  Fuel,
+  ChevronDown,
+  ChevronUp,
+  Bell,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { ProtectedImageLink } from '../components/ProtectedImageLink';
@@ -106,6 +110,40 @@ export function AdminDashboard() {
   const [creatingDriver, setCreatingDriver] = useState(false);
   const [driverModalError, setDriverModalError] = useState<string | null>(null);
   const [createdDriverUsername, setCreatedDriverUsername] = useState<string | null>(null);
+
+  // Quick Add modal state
+  type QuickActionType = 'trip' | 'expense' | 'oil' | 'custody';
+  const [quickModal, setQuickModal] = useState<QuickActionType | null>(null);
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [expandedFuelCarId, setExpandedFuelCarId] = useState<number | null>(null);
+
+  const [quickTrip, setQuickTrip] = useState({
+    carId: '',
+    driverId: '',
+    tripDate: new Date().toISOString().slice(0, 10),
+    purpose: '',
+    routeFrom: '',
+    routeTo: '',
+    previousOdometer: '',
+    newOdometer: '',
+    fuelLiters: '0',
+  });
+  const [quickExpense, setQuickExpense] = useState({
+    carId: '',
+    driverId: '',
+    category: 'وقود',
+    amount: '',
+    paymentSource: 'عهدة السائق',
+    invoiceNumber: '',
+    description: '',
+  });
+  const [quickOilCarId, setQuickOilCarId] = useState('');
+  const [quickCustody, setQuickCustody] = useState({
+    driverId: '',
+    amount: '',
+  });
 
   async function loadAllData() {
     try {
@@ -289,6 +327,202 @@ export function AdminDashboard() {
     }
   }
 
+  async function handleQuickRefresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await loadAllData();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function openQuickModal(type: QuickActionType) {
+    setQuickError(null);
+    const defaultCar = cars[0];
+    if (type === 'trip') {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      setQuickTrip({
+        carId: defaultCar ? String(defaultCar.id) : '',
+        driverId: defaultCar?.driver_id ? String(defaultCar.driver_id) : '',
+        tripDate: todayIso,
+        purpose: '',
+        routeFrom: '',
+        routeTo: '',
+        previousOdometer: defaultCar ? String(defaultCar.current_odometer) : '',
+        newOdometer: defaultCar ? String(defaultCar.current_odometer) : '',
+        fuelLiters: '0',
+      });
+    } else if (type === 'expense') {
+      setQuickExpense({
+        carId: defaultCar ? String(defaultCar.id) : '',
+        driverId: defaultCar?.driver_id ? String(defaultCar.driver_id) : '',
+        category: 'وقود',
+        amount: '',
+        paymentSource: 'عهدة السائق',
+        invoiceNumber: '',
+        description: '',
+      });
+    } else if (type === 'oil') {
+      const alertCar = overview?.oil_alerts?.[0] ?? defaultCar;
+      setQuickOilCarId(alertCar ? String(alertCar.id) : '');
+    } else if (type === 'custody') {
+      const firstDriver = drivers[0];
+      setQuickCustody({
+        driverId: firstDriver ? String(firstDriver.id) : '',
+        amount: '',
+      });
+    }
+    setQuickModal(type);
+  }
+
+  function closeQuickModal() {
+    if (quickSubmitting) return;
+    setQuickModal(null);
+    setQuickError(null);
+  }
+
+  async function handleQuickTripSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (quickSubmitting) return;
+    setQuickError(null);
+
+    const startOdo = Number(quickTrip.previousOdometer);
+    const endOdo = Number(quickTrip.newOdometer);
+    const liters = quickTrip.fuelLiters !== '' ? Number(quickTrip.fuelLiters) : 0;
+
+    if (!Number.isInteger(startOdo) || startOdo < 0) {
+      setQuickError('يرجى إدخال قراءة عداد البداية بشكل صحيح (صفر أو أكثر).');
+      return;
+    }
+    if (!Number.isInteger(endOdo) || endOdo < 0) {
+      setQuickError('يرجى إدخال قراءة عداد النهاية بشكل صحيح (صفر أو أكثر).');
+      return;
+    }
+    if (endOdo < startOdo) {
+      setQuickError('لا يمكن أن تكون قراءة عداد النهاية أقل من عداد البداية.');
+      return;
+    }
+    if (!Number.isFinite(liters) || liters < 0) {
+      setQuickError('لترات الوقود لا يمكن أن تكون قيمة سالبة.');
+      return;
+    }
+
+    setQuickSubmitting(true);
+    try {
+      await apiRequest('/api/admin/trips', {
+        method: 'POST',
+        body: JSON.stringify({
+          carId: Number(quickTrip.carId),
+          driverId: quickTrip.driverId ? Number(quickTrip.driverId) : undefined,
+          tripDate: quickTrip.tripDate || undefined,
+          purpose: quickTrip.purpose || undefined,
+          routeFrom: quickTrip.routeFrom,
+          routeTo: quickTrip.routeTo,
+          previousOdometer: startOdo,
+          newOdometer: endOdo,
+          fuelLiters: liters,
+        }),
+      });
+      setQuickTrip({
+        carId: '',
+        driverId: '',
+        tripDate: new Date().toISOString().slice(0, 10),
+        purpose: '',
+        routeFrom: '',
+        routeTo: '',
+        previousOdometer: '',
+        newOdometer: '',
+        fuelLiters: '0',
+      });
+      setQuickModal(null);
+      setBanner('تم تسجيل الرحلة وتحديث العداد بنجاح.');
+      await loadAllData();
+    } catch (err) {
+      setQuickError(
+        err instanceof Error ? err.message : 'تعذر تسجيل الرحلة وتحديث العداد.'
+      );
+    } finally {
+      setQuickSubmitting(false);
+    }
+  }
+
+  async function handleQuickExpenseSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (quickSubmitting) return;
+    setQuickError(null);
+    setQuickSubmitting(true);
+    try {
+      await apiRequest('/api/admin/expenses', {
+        method: 'POST',
+        body: JSON.stringify({
+          carId: Number(quickExpense.carId),
+          driverId: quickExpense.driverId ? Number(quickExpense.driverId) : undefined,
+          category: quickExpense.category,
+          amount: Number(quickExpense.amount),
+          paymentSource: quickExpense.paymentSource,
+          invoiceNumber: quickExpense.invoiceNumber || undefined,
+          description: quickExpense.description || undefined,
+        }),
+      });
+      setQuickModal(null);
+      setBanner('تم تسجيل المصروف بنجاح.');
+      await loadAllData();
+    } catch (err) {
+      setQuickError(err instanceof Error ? err.message : 'تعذر تسجيل المصروف.');
+    } finally {
+      setQuickSubmitting(false);
+    }
+  }
+
+  async function handleQuickOilSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (quickSubmitting) return;
+    if (!quickOilCarId) {
+      setQuickError('يرجى اختيار السيارة.');
+      return;
+    }
+    setQuickError(null);
+    setQuickSubmitting(true);
+    try {
+      await apiRequest(`/api/admin/cars/${quickOilCarId}/reset-oil`, {
+        method: 'PATCH',
+      });
+      setQuickModal(null);
+      setBanner('تم تسجيل تغيير الزيت وتصفير عداد الزيت بنجاح.');
+      await loadAllData();
+    } catch (err) {
+      setQuickError(
+        err instanceof Error ? err.message : 'تعذر تسجيل تغيير الزيت.'
+      );
+    } finally {
+      setQuickSubmitting(false);
+    }
+  }
+
+  async function handleQuickCustodySubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (quickSubmitting) return;
+    setQuickError(null);
+    setQuickSubmitting(true);
+    try {
+      await apiRequest('/api/admin/custody/topup', {
+        method: 'POST',
+        body: JSON.stringify({
+          driverId: Number(quickCustody.driverId),
+          amount: Number(quickCustody.amount),
+        }),
+      });
+      setQuickModal(null);
+      setBanner('تم صرف العهدة للسائق بنجاح.');
+      await loadAllData();
+    } catch (err) {
+      setQuickError(err instanceof Error ? err.message : 'تعذر صرف العهدة.');
+    } finally {
+      setQuickSubmitting(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-slate-600 font-semibold">
@@ -301,38 +535,52 @@ export function AdminDashboard() {
 
   return (
     <div className="min-h-screen bg-slate-100 pb-24">
-      {/* Dark Navy Top Header (Matching Canvas) */}
+      {/* Dark Navy Top Header */}
       <header className="bg-slate-900 text-white px-4 py-3.5 shadow-lg sticky top-0 z-30">
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center shadow-md shadow-blue-600/30">
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center shrink-0 shadow-md shadow-blue-600/30">
               <Truck className="w-5 h-5 text-white" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-lg font-extrabold">عربيتي</h1>
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-blue-300 border border-slate-700 font-semibold">
+                <h1 className="text-lg font-extrabold truncate">عربيتي</h1>
+                <span className="hidden sm:inline-flex text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-blue-300 border border-slate-700 font-semibold">
                   إدارة الأسطول
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">{getTodayArabic()}</p>
+              <p className="text-[11px] text-slate-400 truncate">{getTodayArabic()}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => loadAllData()}
-              title="تحديث البيانات"
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+              type="button"
+              onClick={() => openQuickModal('trip')}
+              className="flex items-center gap-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-xl transition shadow-md shadow-blue-600/20"
             >
-              <RefreshCw className="w-4 h-4" />
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>إضافة سريعة</span>
             </button>
             <button
-              onClick={logout}
-              className="flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl transition"
+              type="button"
+              onClick={handleQuickRefresh}
+              disabled={refreshing}
+              title="تحديث البيانات"
+              aria-label="تحديث البيانات"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 transition"
             >
-              <LogOut className="w-4 h-4" />
-              <span>خروج</span>
+              <RefreshCw
+                className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={logout}
+              className="flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 px-2.5 sm:px-3 py-2 rounded-xl transition"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">خروج</span>
             </button>
           </div>
         </div>
@@ -358,92 +606,373 @@ export function AdminDashboard() {
         {tab === 'overview' && (
           <div className="space-y-5">
             {/* Top 4 KPI Summary Cards */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
-                <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                  <span>عدد السيارات</span>
-                  <Truck className="w-4 h-4 text-blue-600" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 h-full flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <span className="text-xs font-semibold text-slate-500">
+                    عدد السيارات
+                  </span>
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                    <Truck className="w-4 h-4" />
+                  </div>
                 </div>
-                <div className="text-2xl font-extrabold text-slate-900">
-                  {kpis?.total_cars ?? 0}
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  مركبة مسجلة
+                <div>
+                  <div className="text-2xl font-extrabold text-slate-900">
+                    {kpis?.total_cars ?? 0}{' '}
+                    <span className="text-xs font-bold text-slate-400">
+                      سيارة
+                    </span>
+                  </div>
+                  <div className="mt-1.5">
+                    <span className="inline-flex items-center text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                      نشط: {kpis?.active_cars_count ?? 0} أسطول نشط
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
-                <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                  <span>إجمالي المسافات</span>
-                  <Gauge className="w-4 h-4 text-indigo-600" />
+              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 h-full flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <span className="text-xs font-semibold text-slate-500">
+                    إجمالي المسافات
+                  </span>
+                  <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                    <Route className="w-4 h-4" />
+                  </div>
                 </div>
-                <div className="text-2xl font-extrabold text-slate-900">
-                  {formatNumber(kpis?.total_distance_km ?? 0)}
+                <div>
+                  <div className="text-2xl font-extrabold text-slate-900">
+                    {formatNumber(kpis?.total_distance_km ?? 0)}{' '}
+                    <span className="text-xs font-bold text-slate-400">كم</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1.5 font-medium">
+                    {formatNumber(kpis?.total_trips_count ?? 0)} رحلة مسجلة
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">كيلومتر</div>
               </div>
 
-              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
-                <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                  <span>إجمالي المصروفات</span>
-                  <Receipt className="w-4 h-4 text-emerald-600" />
+              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 h-full flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <span className="text-xs font-semibold text-slate-500">
+                    إجمالي المصروفات
+                  </span>
+                  <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <Receipt className="w-4 h-4" />
+                  </div>
                 </div>
-                <div className="text-2xl font-extrabold text-emerald-600">
-                  {formatNumber(kpis?.total_expenses ?? 0)}
+                <div>
+                  <div className="text-2xl font-extrabold text-slate-900">
+                    {formatNumber(kpis?.total_expenses ?? 0)}{' '}
+                    <span className="text-xs font-bold text-slate-400">
+                      ج.م
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-rose-600 mt-1.5 font-medium">
+                    شامل الوقود والصيانة
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">جنيه مصري</div>
               </div>
 
-              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100">
-                <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                  <span>متبقي العهد</span>
-                  <Wallet className="w-4 h-4 text-purple-600" />
+              <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 h-full flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <span className="text-xs font-semibold text-slate-500">
+                    متبقي العهد
+                  </span>
+                  <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                    <Wallet className="w-4 h-4" />
+                  </div>
                 </div>
-                <div className="text-2xl font-extrabold text-purple-700">
-                  {formatNumber(kpis?.total_remaining_custody ?? 0)}
-                </div>
-                <div className="text-[11px] text-slate-400 mt-0.5">
-                  طرف السائقين
+                <div>
+                  <div className="text-2xl font-extrabold text-slate-900">
+                    {formatNumber(kpis?.total_remaining_custody ?? 0)}{' '}
+                    <span className="text-xs font-bold text-slate-400">
+                      ج.م
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-amber-700 mt-1.5 font-medium">
+                    طرف السائقين
+                  </div>
                 </div>
               </div>
             </div>
 
+            {/* Quick Add Section */}
+            <section
+              id="quick-add-section"
+              className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100"
+            >
+              <div className="flex items-center justify-between mb-3.5">
+                <h2 className="font-bold text-slate-800 text-sm">إجراء سريع</h2>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => openQuickModal('trip')}
+                  className="flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-slate-50 hover:bg-blue-50 border border-slate-100 hover:border-blue-200 transition text-center group"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center group-hover:scale-105 transition">
+                    <Gauge className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-bold text-slate-800">
+                    تسجيل قراءة العداد / السير
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openQuickModal('expense')}
+                  className="flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-slate-50 hover:bg-emerald-50 border border-slate-100 hover:border-emerald-200 transition text-center group"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center group-hover:scale-105 transition">
+                    <Fuel className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-bold text-slate-800">
+                    إضافة مصروف / وقود
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openQuickModal('oil')}
+                  className="flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-slate-50 hover:bg-amber-50 border border-slate-100 hover:border-amber-200 transition text-center group"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center group-hover:scale-105 transition">
+                    <Droplets className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-bold text-slate-800">
+                    تسجيل تغيير زيت
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openQuickModal('custody')}
+                  className="flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-slate-50 hover:bg-purple-50 border border-slate-100 hover:border-purple-200 transition text-center group"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-purple-100 text-purple-600 flex items-center justify-center group-hover:scale-105 transition">
+                    <Wallet className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-bold text-slate-800">
+                    صرف عهدة
+                  </span>
+                </button>
+              </div>
+            </section>
+
             {/* Oil Alerts Banner */}
             {overview && overview.oil_alerts.length > 0 && (
-              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
-                    <AlertTriangle className="w-5 h-5 text-amber-600" />
-                    <span>
-                      تنبيه غيار زيت ({overview.oil_alerts.length} سيارة)
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => setTab('services')}
-                    className="text-xs font-bold text-amber-800 underline"
+              <div className="space-y-2.5">
+                {overview.oil_alerts.map((car) => (
+                  <div
+                    key={car.id}
+                    className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs"
                   >
-                    إدارة الزيوت
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  {overview.oil_alerts.map((car) => (
-                    <div
-                      key={car.id}
-                      className="text-xs bg-white/80 rounded-xl px-3 py-2 flex items-center justify-between border border-amber-100"
-                    >
-                      <span className="font-bold text-slate-800">
-                        {car.plate_number} ({car.model})
-                      </span>
-                      <span className="font-bold text-amber-700">
-                        {car.oil_alert_message}
-                      </span>
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                        <Bell className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-extrabold text-amber-900">
+                          {car.oil_status === 'overdue'
+                            ? 'تنبيه: تجاوز موعد غيار الزيت'
+                            : 'تنبيه مبكر: موعد غيار زيت قريب'}
+                        </div>
+                        <div className="text-xs text-amber-800 mt-0.5">
+                          السيارة <span className="font-bold">{car.plate_number}</span> ({car.model}) — {car.oil_alert_message}
+                        </div>
+                      </div>
                     </div>
-                  ))}
-                </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setTab('services')}
+                      className="self-end sm:self-center bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition shrink-0 shadow-sm"
+                    >
+                      جدولة
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 
-            {/* Recent Trips Card (Matching Canvas Image 1) */}
+            {/* Fuel Consumption & Cost Per Km Analytics */}
+            <section className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100">
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <h2 className="font-bold text-slate-800 flex items-center gap-2 text-sm">
+                  <Fuel className="w-4 h-4 text-blue-600" />
+                  <span>كفاءة استهلاك الوقود وتكلفة الكيلومتر</span>
+                </h2>
+                <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
+                  بيانات فعلية
+                </span>
+              </div>
+
+              {!overview?.fuel_analytics || overview.fuel_analytics.length === 0 ? (
+                <div className="text-center text-xs text-slate-500 py-4">
+                  لا توجد سيارات مسجلة لعرض تحليل الاستهلاك.
+                </div>
+              ) : (
+                <div className="space-y-3.5">
+                  {(() => {
+                    const maxCostPerKm = Math.max(
+                      0,
+                      ...overview.fuel_analytics.map((f) => f.cost_per_km ?? 0)
+                    );
+                    const maxLitersPer100 = Math.max(
+                      0,
+                      ...overview.fuel_analytics.map(
+                        (f) => f.liters_per_100km ?? 0
+                      )
+                    );
+
+                    return overview.fuel_analytics.map((item) => {
+                      const isExpanded = expandedFuelCarId === item.car_id;
+                      const barPercent =
+                        item.liters_per_100km !== null && maxLitersPer100 > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (item.liters_per_100km / maxLitersPer100) * 100
+                              )
+                            )
+                          : item.cost_per_km !== null && maxCostPerKm > 0
+                            ? Math.min(
+                                100,
+                                Math.round(
+                                  (item.cost_per_km / maxCostPerKm) * 100
+                                )
+                              )
+                            : 0;
+
+                      const hasAnyRate =
+                        item.liters_per_100km !== null ||
+                        item.cost_per_km !== null;
+
+                      return (
+                        <div
+                          key={item.car_id}
+                          className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3.5 transition"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedFuelCarId(
+                                isExpanded ? null : item.car_id
+                              )
+                            }
+                            className="w-full text-right space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                                <span>{item.plate_number}</span>
+                                <span className="text-slate-400 font-normal">
+                                  ({item.model})
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-2 text-xs font-bold">
+                                <span
+                                  className={
+                                    item.liters_per_100km !== null
+                                      ? 'text-blue-700'
+                                      : 'text-slate-400 font-medium'
+                                  }
+                                >
+                                  {item.liters_per_100km !== null
+                                    ? `${item.liters_per_100km} لتر/100 كم`
+                                    : 'الاستهلاك: غير متوفر'}
+                                </span>
+                                <span className="text-slate-300">|</span>
+                                <span
+                                  className={
+                                    item.cost_per_km !== null
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-400 font-medium'
+                                  }
+                                >
+                                  {item.cost_per_km !== null
+                                    ? `${item.cost_per_km} ج.م/كم`
+                                    : 'التكلفة: غير متوفرة'}
+                                </span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-4 h-4 text-slate-400" />
+                                ) : (
+                                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${
+                                  hasAnyRate ? 'bg-blue-600' : 'bg-slate-300'
+                                }`}
+                                style={{ width: `${barPercent}%` }}
+                              />
+                            </div>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="mt-3 pt-3 border-t border-slate-200/80 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                              <div className="bg-white rounded-xl p-2.5 border border-slate-100">
+                                <div className="text-[11px] text-slate-400">
+                                  المسافة المقطوعة
+                                </div>
+                                <div className="font-bold text-slate-800 mt-0.5">
+                                  {formatNumber(item.total_distance_km)} كم
+                                </div>
+                              </div>
+                              <div className="bg-white rounded-xl p-2.5 border border-slate-100">
+                                <div className="text-[11px] text-slate-400">
+                                  الوقود المستهلك
+                                </div>
+                                <div className="font-bold text-slate-800 mt-0.5">
+                                  {item.total_fuel_liters > 0
+                                    ? `${formatNumber(item.total_fuel_liters)} لتر`
+                                    : 'غير مسجل'}
+                                </div>
+                              </div>
+                              <div className="bg-white rounded-xl p-2.5 border border-slate-100">
+                                <div className="text-[11px] text-slate-400">
+                                  إجمالي تكلفة الوقود
+                                </div>
+                                <div className="font-bold text-slate-800 mt-0.5">
+                                  {formatCurrency(item.total_fuel_cost)}
+                                </div>
+                              </div>
+                              <div className="bg-white rounded-xl p-2.5 border border-slate-100">
+                                <div className="text-[11px] text-slate-400">
+                                  نوع الوقود
+                                </div>
+                                <div className="font-bold text-slate-800 mt-0.5">
+                                  {item.fuel_type}
+                                </div>
+                              </div>
+                              {(item.liters_per_100km === null ||
+                                item.cost_per_km === null) && (
+                                <div className="col-span-2 sm:col-span-4 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                                  البيانات غير كافية لحساب بعض المؤشرات:{' '}
+                                  {item.total_distance_km === 0
+                                    ? 'لم تُسجَّل مسافات رحلات لهذه السيارة بعد.'
+                                    : item.total_fuel_liters === 0 &&
+                                        item.total_fuel_cost === 0
+                                      ? 'لم تُسجَّل كميات لترات أو مصروفات وقود لهذه السيارة بعد.'
+                                      : item.total_fuel_liters === 0
+                                        ? 'لم تُسجَّل كمية لترات الوقود في الرحلات.'
+                                        : 'لم تُسجَّل مصروفات وقود لهذه السيارة.'}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              )}
+            </section>
+
+            {/* Recent Trips Card */}
             <section className="bg-white rounded-3xl p-5 shadow-sm border border-slate-100">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-bold text-slate-800 flex items-center gap-2 text-sm">
@@ -451,6 +980,7 @@ export function AdminDashboard() {
                   <span>آخر الرحلات المسجلة</span>
                 </h2>
                 <button
+                  type="button"
                   onClick={() => setTab('trips')}
                   className="text-xs font-bold text-blue-600 hover:underline"
                 >
@@ -458,38 +988,49 @@ export function AdminDashboard() {
                 </button>
               </div>
 
-              <div className="space-y-2.5">
-                {overview?.recent_trips.map((trip) => (
-                  <div
-                    key={trip.id}
-                    className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-100"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                        <MapPin className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="font-bold text-sm text-slate-900">
-                          {trip.route_to}
+              {!overview?.recent_trips || overview.recent_trips.length === 0 ? (
+                <div className="text-center text-xs text-slate-500 py-4">
+                  لا توجد رحلات مسجلة حتى الآن.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {overview.recent_trips.map((trip) => (
+                    <div
+                      key={trip.id}
+                      className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-100"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                          <MapPin className="w-5 h-5" />
                         </div>
-                        <div className="text-xs text-slate-500">
-                          {trip.plate_number} • من {trip.route_from} (
-                          {trip.driver_name})
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-slate-900 truncate">
+                              {trip.route_to}
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                              مكتملة
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500 truncate mt-0.5">
+                            {trip.plate_number} • من {trip.route_from} (
+                            {trip.driver_name})
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="text-left shrink-0">
-                      <div className="text-sm font-extrabold text-blue-600">
-                        {formatNumber(trip.distance_km)} كم
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        {formatDateArabic(trip.created_at)}
+                      <div className="text-left shrink-0">
+                        <div className="text-sm font-extrabold text-blue-600">
+                          {formatNumber(trip.distance_km)} كم
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {formatDateArabic(trip.created_at)}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </section>
           </div>
         )}
@@ -1466,6 +2007,549 @@ export function AdminDashboard() {
                     type="button"
                     onClick={closeAddDriverModal}
                     disabled={creatingDriver}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Quick Add Modal */}
+      {quickModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-slate-100 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {quickModal === 'trip' && (
+                  <Route className="w-5 h-5 text-blue-600 shrink-0" />
+                )}
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {quickModal === 'trip' && 'تسجيل خط سير وعداد رحلة'}
+                  {quickModal === 'expense' && 'إضافة مصروف / وقود'}
+                  {quickModal === 'oil' && 'تسجيل تغيير زيت'}
+                  {quickModal === 'custody' && 'صرف عهدة'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={closeQuickModal}
+                disabled={quickSubmitting}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800 hover:bg-slate-200 flex items-center justify-center disabled:opacity-50 transition"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {quickError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs font-medium">
+                {quickError}
+              </div>
+            )}
+
+            {quickModal === 'trip' && (() => {
+              const startNum = Number(quickTrip.previousOdometer);
+              const endNum = Number(quickTrip.newOdometer);
+              const hasValidOdometers =
+                quickTrip.previousOdometer !== '' &&
+                quickTrip.newOdometer !== '' &&
+                Number.isFinite(startNum) &&
+                Number.isFinite(endNum) &&
+                startNum >= 0 &&
+                endNum >= startNum;
+              const calculatedDistance = hasValidOdometers ? endNum - startNum : 0;
+              const litersNum =
+                quickTrip.fuelLiters !== '' ? Number(quickTrip.fuelLiters) : 0;
+              const hasValidBurnRate =
+                calculatedDistance > 0 &&
+                Number.isFinite(litersNum) &&
+                litersNum > 0;
+              const burnRate = hasValidBurnRate
+                ? ((litersNum / calculatedDistance) * 100).toFixed(1)
+                : null;
+
+              return (
+                <form onSubmit={handleQuickTripSubmit} className="space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      اختار السيارة
+                    </label>
+                    <select
+                      value={quickTrip.carId}
+                      onChange={(e) => {
+                        const car = cars.find(
+                          (c) => String(c.id) === e.target.value
+                        );
+                        setQuickTrip((prev) => ({
+                          ...prev,
+                          carId: e.target.value,
+                          driverId: car?.driver_id ? String(car.driver_id) : '',
+                          previousOdometer: car
+                            ? String(car.current_odometer)
+                            : '',
+                          newOdometer: car ? String(car.current_odometer) : '',
+                        }));
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                      required
+                    >
+                      <option value="">اختر السيارة...</option>
+                      {cars.map((car) => (
+                        <option key={car.id} value={car.id}>
+                          {car.plate_number} - {car.model} (
+                          {car.driver_name || 'بدون سائق'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        تاريخ الرحلة
+                      </label>
+                      <input
+                        type="date"
+                        value={quickTrip.tripDate}
+                        onChange={(e) =>
+                          setQuickTrip({ ...quickTrip, tripDate: e.target.value })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        الغرض من المأمورية
+                      </label>
+                      <input
+                        type="text"
+                        value={quickTrip.purpose}
+                        onChange={(e) =>
+                          setQuickTrip({ ...quickTrip, purpose: e.target.value })
+                        }
+                        placeholder="توريد / شحن بضاعة"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        نقطة الانطلاق
+                      </label>
+                      <input
+                        type="text"
+                        value={quickTrip.routeFrom}
+                        onChange={(e) =>
+                          setQuickTrip({
+                            ...quickTrip,
+                            routeFrom: e.target.value,
+                          })
+                        }
+                        placeholder="مثال: مخزن أكتوبر"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        الوجهة المقصودة
+                      </label>
+                      <input
+                        type="text"
+                        value={quickTrip.routeTo}
+                        onChange={(e) =>
+                          setQuickTrip({ ...quickTrip, routeTo: e.target.value })
+                        }
+                        placeholder="مثال: ميناء الإسكندرية"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-blue-50/50 border border-blue-100 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        عداد البداية (كم)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={quickTrip.previousOdometer}
+                        onChange={(e) =>
+                          setQuickTrip({
+                            ...quickTrip,
+                            previousOdometer: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        عداد النهاية (كم)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={quickTrip.newOdometer}
+                        onChange={(e) =>
+                          setQuickTrip({
+                            ...quickTrip,
+                            newOdometer: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        المسافة المقطوعة (كم)
+                      </label>
+                      <div className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-sm font-extrabold text-blue-600">
+                        {formatNumber(calculatedDistance)}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        لترات الوقود المعبأة
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={quickTrip.fuelLiters}
+                        onChange={(e) =>
+                          setQuickTrip({
+                            ...quickTrip,
+                            fuelLiters: e.target.value,
+                          })
+                        }
+                        placeholder="0"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="w-full rounded-xl bg-slate-100 px-3.5 py-2.5 text-center text-xs font-semibold text-slate-600">
+                    {burnRate !== null
+                      ? `معدل حرق الوقود: ${burnRate} لتر / 100 كم`
+                      : 'معدل حرق الوقود: غير متاح (يتطلب مسافة ولترات أكبر من صفر)'}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={quickSubmitting}
+                    className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl text-sm transition shadow-md shadow-blue-600/20"
+                  >
+                    {quickSubmitting
+                      ? 'جاري تسجيل الرحلة...'
+                      : 'تسجيل الرحلة وتحديث العداد'}
+                  </button>
+                </form>
+              );
+            })()}
+
+            {quickModal === 'expense' && (
+              <form onSubmit={handleQuickExpenseSubmit} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    السيارة
+                  </label>
+                  <select
+                    value={quickExpense.carId}
+                    onChange={(e) => {
+                      const car = cars.find((c) => String(c.id) === e.target.value);
+                      setQuickExpense((prev) => ({
+                        ...prev,
+                        carId: e.target.value,
+                        driverId: car?.driver_id ? String(car.driver_id) : prev.driverId,
+                      }));
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                    required
+                  >
+                    <option value="">اختر السيارة...</option>
+                    {cars.map((car) => (
+                      <option key={car.id} value={car.id}>
+                        {car.plate_number} — {car.model}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    السائق
+                  </label>
+                  <select
+                    value={quickExpense.driverId}
+                    onChange={(e) =>
+                      setQuickExpense({ ...quickExpense, driverId: e.target.value })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                    required
+                  >
+                    <option value="">اختر السائق...</option>
+                    {drivers.map((drv) => (
+                      <option key={drv.id} value={drv.id}>
+                        {drv.name} ({drv.username})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      نوع المصروف
+                    </label>
+                    <select
+                      value={quickExpense.category}
+                      onChange={(e) =>
+                        setQuickExpense({ ...quickExpense, category: e.target.value })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                    >
+                      <option value="وقود">وقود</option>
+                      <option value="كارتات">كارتات</option>
+                      <option value="صيانة">صيانة</option>
+                      <option value="غيار زيت">غيار زيت</option>
+                      <option value="إكراميات">إكراميات</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      المبلغ (ج.م)
+                    </label>
+                    <input
+                      type="number"
+                      min={0.01}
+                      step="0.01"
+                      value={quickExpense.amount}
+                      onChange={(e) =>
+                        setQuickExpense({ ...quickExpense, amount: e.target.value })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      مصدر الدفع
+                    </label>
+                    <select
+                      value={quickExpense.paymentSource}
+                      onChange={(e) =>
+                        setQuickExpense({
+                          ...quickExpense,
+                          paymentSource: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                    >
+                      <option value="عهدة السائق">عهدة السائق</option>
+                      <option value="خزينة الشركة">خزينة الشركة</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      رقم الفاتورة (اختياري)
+                    </label>
+                    <input
+                      type="text"
+                      value={quickExpense.invoiceNumber}
+                      onChange={(e) =>
+                        setQuickExpense({
+                          ...quickExpense,
+                          invoiceNumber: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    البيان / الوصف (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    value={quickExpense.description}
+                    onChange={(e) =>
+                      setQuickExpense({
+                        ...quickExpense,
+                        description: e.target.value,
+                      })
+                    }
+                    placeholder="مثال: تموين سولار 50 لتر"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={quickSubmitting}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                  >
+                    {quickSubmitting ? 'جاري الحفظ...' : 'حفظ المصروف'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeQuickModal}
+                    disabled={quickSubmitting}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {quickModal === 'oil' && (
+              <form onSubmit={handleQuickOilSubmit} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    اختر السيارة لتسجيل تغيير الزيت
+                  </label>
+                  <select
+                    value={quickOilCarId}
+                    onChange={(e) => setQuickOilCarId(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                    required
+                  >
+                    <option value="">اختر السيارة...</option>
+                    {cars.map((car) => (
+                      <option key={car.id} value={car.id}>
+                        {car.plate_number} — {car.model} (العداد: {formatNumber(car.current_odometer)} كم)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {(() => {
+                  const selectedCar = cars.find(
+                    (c) => String(c.id) === quickOilCarId
+                  );
+                  if (!selectedCar) return null;
+                  return (
+                    <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">العداد الحالي:</span>
+                        <span className="font-bold text-slate-900">
+                          {formatNumber(selectedCar.current_odometer)} كم
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">آخر غيار زيت عند:</span>
+                        <span className="font-bold text-slate-900">
+                          {formatNumber(selectedCar.last_oil_change_odometer)} كم
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">المتبقي للغيار:</span>
+                        <span className="font-bold text-amber-700">
+                          {formatNumber(selectedCar.remaining_to_oil_km)} كم
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={quickSubmitting}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                  >
+                    {quickSubmitting ? 'جاري التسجيل...' : 'تأكيد تغيير الزيت'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeQuickModal}
+                    disabled={quickSubmitting}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {quickModal === 'custody' && (
+              <form onSubmit={handleQuickCustodySubmit} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    السائق
+                  </label>
+                  <select
+                    value={quickCustody.driverId}
+                    onChange={(e) =>
+                      setQuickCustody({ ...quickCustody, driverId: e.target.value })
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"
+                    required
+                  >
+                    <option value="">اختر السائق...</option>
+                    {drivers.map((drv) => {
+                      const c = custodies.find((x) => x.driver_id === drv.id);
+                      return (
+                        <option key={drv.id} value={drv.id}>
+                          {drv.name}
+                          {c ? ` (المتبقي: ${formatNumber(c.remaining_custody)} ج.م)` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    المبلغ المراد صرفه (ج.م)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    step="0.01"
+                    value={quickCustody.amount}
+                    onChange={(e) =>
+                      setQuickCustody({ ...quickCustody, amount: e.target.value })
+                    }
+                    placeholder="مثال: 1000"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm"
+                    required
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={quickSubmitting}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                  >
+                    {quickSubmitting ? 'جاري الصرف...' : 'صرف العهدة'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeQuickModal}
+                    disabled={quickSubmitting}
                     className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
                   >
                     إلغاء

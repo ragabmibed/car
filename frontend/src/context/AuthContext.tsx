@@ -1,11 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { apiRequest, getToken, setToken } from '../api/client';
-import { AuthUser } from '../types';
+import { AuthUser, UserRole } from '../types';
 
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string, role: UserRole) => Promise<void>;
   logout: () => void;
 }
 
@@ -43,12 +43,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  async function login(username: string, password: string) {
+  async function login(username: string, password: string, role: UserRole) {
     const res = await apiRequest<{ token: string; user: AuthUser }>(
       '/api/auth/login',
       {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username, password, role }),
       }
     );
     setToken(res.token);

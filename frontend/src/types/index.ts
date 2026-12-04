@@ -87,16 +87,32 @@ export interface DriverDashboardData {
   expenses: Expense[];
 }
 
+export interface FuelAnalyticsItem {
+  car_id: number;
+  code: string;
+  plate_number: string;
+  model: string;
+  fuel_type: string;
+  total_distance_km: number;
+  total_fuel_liters: number;
+  total_fuel_cost: number;
+  liters_per_100km: number | null;
+  cost_per_km: number | null;
+}
+
 export interface AdminOverviewData {
   kpis: {
     total_cars: number;
+    active_cars_count: number;
     total_distance_km: number;
+    total_trips_count: number;
     total_expenses: number;
     total_remaining_custody: number;
     cars_needing_oil_count: number;
   };
   oil_alerts: CarWithOil[];
   recent_trips: Trip[];
+  fuel_analytics: FuelAnalyticsItem[];
 }
 
 export interface AdminCustodyItem extends CustodySummary {

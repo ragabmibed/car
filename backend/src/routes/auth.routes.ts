@@ -15,6 +15,7 @@ const DUMMY_PASSWORD_HASH =
 const loginSchema = z.object({
   username: z.string().trim().min(1, 'يرجى إدخال اسم المستخدم وكلمة المرور.'),
   password: z.string().min(1, 'يرجى إدخال اسم المستخدم وكلمة المرور.'),
+  role: z.enum(['admin', 'driver']).optional(),
 });
 
 const loginRateLimiter = rateLimit({
@@ -64,6 +65,13 @@ router.post('/login', loginRateLimiter, async (req, res, next) => {
 
     if (!user || !valid || !user.is_active) {
       res.status(401).json({ error: 'بيانات الدخول غير صحيحة' });
+      return;
+    }
+
+    if (parsed.data.role && parsed.data.role !== user.role) {
+      res.status(403).json({
+        error: 'نوع الحساب المحدد غير مطابق لصلاحيات هذا الحساب.',
+      });
       return;
     }
 
