@@ -424,6 +424,11 @@ export function DriverDashboard() {
             >
               {submitting ? 'جاري الحفظ...' : 'حفظ الرحلة وتحديث العداد'}
             </button>
+            {!car && (
+              <p className="text-xs text-amber-700 font-semibold text-center">
+                لا يمكنك تسجيل رحلة قبل تخصيص سيارة لحسابك.
+              </p>
+            )}
           </form>
         ) : (
           <form
@@ -464,7 +469,7 @@ export function DriverDashboard() {
                 <input
                   type="number"
                   step="0.01"
-                  min="1"
+                  min="0.01"
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
                   placeholder="مثال: 250"
@@ -523,6 +528,11 @@ export function DriverDashboard() {
             >
               {submitting ? 'جاري الخصم...' : 'حفظ المصروف وخصمه من العهدة'}
             </button>
+            {!car && (
+              <p className="text-xs text-amber-700 font-semibold text-center">
+                لا يمكنك تسجيل مصروف قبل تخصيص سيارة لحسابك.
+              </p>
+            )}
           </form>
         )}
 

@@ -5,6 +5,7 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { pool } from '../config/db';
 import { authenticate, AuthPayload, getJwtSecret, UserRole } from '../middleware/auth';
+import { normalizeUsername, SQL_NORMALIZE_USERNAME_EXPR } from '../utils/username';
 
 const router = Router();
 
@@ -50,12 +51,12 @@ router.post('/login', loginRateLimiter, async (req, res, next) => {
       return;
     }
 
-    const username = parsed.data.username.replace(/\s+/g, ' ').toLowerCase();
+    const username = normalizeUsername(parsed.data.username);
     const password = parsed.data.password;
 
     const result = await pool.query<UserRow>(
       `SELECT id, name, username, password_hash, role, phone, custody_code, initial_custody, is_active
-       FROM users WHERE LOWER(username) = $1 LIMIT 1`,
+       FROM users WHERE ${SQL_NORMALIZE_USERNAME_EXPR} = $1 LIMIT 1`,
       [username]
     );
 

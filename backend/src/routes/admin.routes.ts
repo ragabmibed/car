@@ -6,6 +6,7 @@ import { pool, withTransaction } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
 import { computeOilMetrics, isValidExpenseCategory } from '../utils/calculations';
 import { AppError } from '../utils/errors';
+import { normalizeUsername, SQL_NORMALIZE_USERNAME_EXPR } from '../utils/username';
 
 const router = Router();
 
@@ -206,7 +207,7 @@ const createDriverSchema = z.object({
   username: z
     .string('يرجى إدخال اسم المستخدم.')
     .trim()
-    .transform((val) => val.replace(/\s+/g, ' ').toLowerCase())
+    .transform(normalizeUsername)
     .pipe(
       z
         .string()
@@ -218,6 +219,55 @@ const createDriverSchema = z.object({
         )
     ),
   password: driverPasswordSchema,
+  phone: z
+    .string()
+    .trim()
+    .max(30, 'رقم الهاتف يجب ألا يتجاوز 30 حرفًا.')
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+  initial_custody: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? 0 : v),
+    z.coerce
+      .number('العهدة المبدئية يجب أن تكون رقمًا صحيحًا.')
+      .finite('العهدة المبدئية يجب أن تكون رقمًا صحيحًا.')
+      .min(0, 'العهدة المبدئية لا يمكن أن تكون سالبة.')
+  ),
+});
+
+const createCarSchema = z.object({
+  code: z
+    .string('كود السيارة مطلوب.')
+    .trim()
+    .min(1, 'يرجى إدخال كود السيارة.')
+    .transform((v) => v.toUpperCase()),
+  plate_number: z
+    .string('رقم اللوحة مطلوب.')
+    .trim()
+    .min(1, 'يرجى إدخال رقم اللوحة.'),
+  model: z
+    .string('موديل السيارة مطلوب.')
+    .trim()
+    .min(1, 'يرجى إدخال الموديل.'),
+  fuel_type: z
+    .string()
+    .trim()
+    .optional()
+    .transform((v) => (v && v.length > 0 ? v : 'سولار')),
+  current_odometer: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? 0 : v),
+    z.coerce
+      .number('قراءة العداد غير صالحة.')
+      .int('قراءة العداد يجب أن تكون رقمًا صحيحًا.')
+      .min(0, 'قراءة العداد لا يمكن أن تكون سالبة.')
+  ),
+  oil_change_interval_km: z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? 10000 : v),
+    z.coerce
+      .number('فترة غيار الزيت غير صالحة.')
+      .int('فترة غيار الزيت يجب أن تكون رقمًا صحيحًا.')
+      .positive('فترة غيار الزيت يجب أن تكون أكبر من صفر.')
+  ),
 });
 
 const driverIdParamSchema = z.coerce.number().int().positive();
@@ -230,6 +280,8 @@ interface CreatedDriverRecord {
   name: string;
   username: string;
   role: 'driver';
+  phone: string | null;
+  initial_custody: number;
   is_active: boolean;
 }
 
@@ -242,14 +294,16 @@ async function createDriverRecord(
     name: unknown;
     username: unknown;
     password: unknown;
-    phone?: string | null;
-    initialCustody?: number;
+    phone?: unknown;
+    initialCustody?: unknown;
   }
 ): Promise<CreatedDriverRecord> {
   const parsed = createDriverSchema.safeParse({
     name: input.name,
     username: input.username,
     password: input.password,
+    phone: input.phone,
+    initial_custody: input.initialCustody,
   });
 
   if (!parsed.success) {
@@ -259,10 +313,10 @@ async function createDriverRecord(
     );
   }
 
-  const { name, username, password } = parsed.data;
+  const { name, username, password, phone, initial_custody } = parsed.data;
 
   const existing = await db.query(
-    'SELECT 1 FROM users WHERE LOWER(username) = $1 LIMIT 1',
+    `SELECT 1 FROM users WHERE ${SQL_NORMALIZE_USERNAME_EXPR} = $1 LIMIT 1`,
     [username]
   );
   if (existing.rows.length > 0) {
@@ -271,16 +325,19 @@ async function createDriverRecord(
 
   const passwordHash = await bcrypt.hash(password, 10);
   const custodyCode = `PETTY-${Math.floor(200 + Math.random() * 799)}`;
-  const initialCustody = Math.max(0, Number(input.initialCustody ?? 0) || 0);
 
   try {
-    const userRes = await db.query<CreatedDriverRecord>(
+    const userRes = await db.query<Omit<CreatedDriverRecord, 'initial_custody'> & { initial_custody: string }>(
       `INSERT INTO users (name, username, password_hash, role, phone, custody_code, initial_custody)
        VALUES ($1, $2, $3, 'driver', $4, $5, $6)
-       RETURNING id, name, username, role, is_active`,
-      [name, username, passwordHash, input.phone ?? null, custodyCode, initialCustody]
+       RETURNING id, name, username, role, phone, initial_custody, is_active`,
+      [name, username, passwordHash, phone, custodyCode, initial_custody]
     );
-    return userRes.rows[0];
+    const row = userRes.rows[0];
+    return {
+      ...row,
+      initial_custody: Number(row.initial_custody),
+    };
   } catch (err) {
     const pgErr = err as { code?: string };
     if (pgErr?.code === '23505') {
@@ -290,17 +347,32 @@ async function createDriverRecord(
   }
 }
 
+interface ResolvedDriver {
+  driverId: number;
+  driverUsername: string | null;
+}
+
 /**
  * يربط السيارة بسائق موجود أو ينشئ حساب سائق جديد عبر الدالة الموحدة.
  */
 async function resolveOrCreateDriver(
   client: PoolClient,
   body: DriverAssignmentBody
-): Promise<number | null> {
+): Promise<ResolvedDriver | null> {
   if (body.driver_id) {
     const id = Number(body.driver_id);
     if (Number.isInteger(id) && id > 0) {
-      return id;
+      const existingDriver = await client.query<{ username: string }>(
+        "SELECT username FROM users WHERE id = $1 AND role = 'driver' LIMIT 1",
+        [id]
+      );
+      if (existingDriver.rows.length === 0) {
+        throw new AppError(404, 'السائق المحدد غير موجود.');
+      }
+      return {
+        driverId: id,
+        driverUsername: existingDriver.rows[0].username,
+      };
     }
   }
 
@@ -309,44 +381,47 @@ async function resolveOrCreateDriver(
     return null;
   }
 
-  const driverPhone = String(body.driver_phone ?? '').trim() || null;
-  const rawUsername = String(body.driver_username ?? '').trim().toLowerCase();
-  const username = rawUsername || `drv_${Date.now().toString(36)}`;
-  const initialCustody = Math.max(0, Number(body.initial_custody ?? 0) || 0);
-
   const created = await createDriverRecord(client, {
     name: driverName,
-    username,
+    username: body.driver_username,
     password: body.driver_password,
-    phone: driverPhone,
-    initialCustody,
+    phone: body.driver_phone,
+    initialCustody: body.initial_custody,
   });
 
-  return created.id;
+  return {
+    driverId: created.id,
+    driverUsername: created.username,
+  };
 }
 
 router.post('/cars', async (req, res) => {
   try {
-    const code = String(req.body?.code ?? '').trim().toUpperCase();
-    const plateNumber = String(req.body?.plate_number ?? '').trim();
-    const model = String(req.body?.model ?? '').trim();
-    const fuelType = String(req.body?.fuel_type ?? 'سولار').trim();
-    const currentOdometer = Number(req.body?.current_odometer ?? 0);
-    const oilInterval = Number(req.body?.oil_change_interval_km ?? 10000);
-
-    if (!code || !plateNumber || !model) {
-      res.status(400).json({ error: 'يرجى إدخال كود السيارة ورقم اللوحة والموديل.' });
+    const parsedCar = createCarSchema.safeParse(req.body ?? {});
+    if (!parsedCar.success) {
+      res.status(400).json({
+        error: parsedCar.error.issues[0]?.message || 'بيانات السيارة غير صالحة.',
+      });
       return;
     }
 
-    const car = await withTransaction(async (client) => {
-      const driverId = await resolveOrCreateDriver(client, req.body ?? {});
+    const {
+      code,
+      plate_number: plateNumber,
+      model,
+      fuel_type: fuelType,
+      current_odometer: currentOdometer,
+      oil_change_interval_km: oilInterval,
+    } = parsedCar.data;
+
+    const result = await withTransaction(async (client) => {
+      const resolved = await resolveOrCreateDriver(client, req.body ?? {});
 
       const insertRes = await client.query<{ id: number }>(
         `INSERT INTO cars (code, plate_number, model, fuel_type, driver_id, current_odometer, oil_change_interval_km, last_oil_change_odometer)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $6)
          RETURNING id`,
-        [code, plateNumber, model, fuelType, driverId, currentOdometer, oilInterval]
+        [code, plateNumber, model, fuelType, resolved?.driverId ?? null, currentOdometer, oilInterval]
       );
 
       const fullRes = await client.query<AdminCarRow>(
@@ -357,10 +432,16 @@ router.post('/cars', async (req, res) => {
         [insertRes.rows[0].id]
       );
 
-      return fullRes.rows[0];
+      return {
+        car: fullRes.rows[0],
+        driverUsername: resolved?.driverUsername ?? null,
+      };
     });
 
-    res.status(201).json({ car: { ...car, ...computeOilMetrics(car) } });
+    res.status(201).json({
+      car: { ...result.car, ...computeOilMetrics(result.car) },
+      driver_username: result.driverUsername,
+    });
   } catch (err) {
     if (err instanceof AppError) {
       res.status(err.status).json({ error: err.message });
@@ -374,15 +455,15 @@ router.post('/cars', async (req, res) => {
 router.patch('/cars/:id/driver', async (req, res) => {
   try {
     const carId = Number(req.params.id);
-    const car = await withTransaction(async (client) => {
-      const driverId = await resolveOrCreateDriver(client, req.body ?? {});
-      if (!driverId) {
+    const outcome = await withTransaction(async (client) => {
+      const resolved = await resolveOrCreateDriver(client, req.body ?? {});
+      if (!resolved) {
         return null;
       }
 
       const updRes = await client.query<{ id: number }>(
         'UPDATE cars SET driver_id = $1 WHERE id = $2 RETURNING id',
-        [driverId, carId]
+        [resolved.driverId, carId]
       );
       if (updRes.rows.length === 0) {
         return undefined;
@@ -395,19 +476,25 @@ router.patch('/cars/:id/driver', async (req, res) => {
          WHERE c.id = $1`,
         [carId]
       );
-      return fullRes.rows[0];
+      return {
+        car: fullRes.rows[0],
+        driverUsername: resolved.driverUsername,
+      };
     });
 
-    if (car === null) {
+    if (outcome === null) {
       res.status(400).json({ error: 'يرجى اختيار سائق أو إدخال اسم السائق.' });
       return;
     }
-    if (!car) {
+    if (!outcome) {
       res.status(404).json({ error: 'السيارة غير موجودة.' });
       return;
     }
 
-    res.json({ car: { ...car, ...computeOilMetrics(car) } });
+    res.json({
+      car: { ...outcome.car, ...computeOilMetrics(outcome.car) },
+      driver_username: outcome.driverUsername,
+    });
   } catch (err) {
     if (err instanceof AppError) {
       res.status(err.status).json({ error: err.message });
@@ -442,6 +529,49 @@ router.patch('/drivers/:id/active', async (req, res, next) => {
        WHERE id = $2 AND role = 'driver'
        RETURNING id, name, username, role, is_active`,
       [isActive, driverId]
+    );
+
+    if (result.rows.length === 0) {
+      res.status(404).json({ error: 'السائق غير موجود.' });
+      return;
+    }
+
+    res.json({ driver: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const resetDriverPasswordSchema = z.object({
+  password: driverPasswordSchema,
+});
+
+router.patch('/drivers/:id/password', async (req, res, next) => {
+  try {
+    const idResult = driverIdParamSchema.safeParse(req.params.id);
+    const bodyResult = resetDriverPasswordSchema.safeParse(req.body);
+
+    if (!idResult.success) {
+      res.status(400).json({ error: 'معرف السائق غير صالح.' });
+      return;
+    }
+
+    if (!bodyResult.success) {
+      res.status(400).json({
+        error: bodyResult.error.issues[0]?.message || 'كلمة المرور غير صالحة.',
+      });
+      return;
+    }
+
+    const driverId = idResult.data;
+    const passwordHash = await bcrypt.hash(bodyResult.data.password, 10);
+
+    const result = await pool.query(
+      `UPDATE users
+       SET password_hash = $1
+       WHERE id = $2 AND role = 'driver'
+       RETURNING id, name, username, role, is_active`,
+      [passwordHash, driverId]
     );
 
     if (result.rows.length === 0) {
@@ -493,6 +623,8 @@ router.post('/drivers', async (req, res, next) => {
       name: req.body?.name,
       username: req.body?.username,
       password: req.body?.password,
+      phone: req.body?.phone,
+      initialCustody: req.body?.initial_custody,
     });
 
     res.status(201).json(driver);
@@ -818,6 +950,13 @@ router.post('/expenses', async (req, res) => {
         [car.id, driverId, category, amount, description, invoiceNumber, paymentSource]
       );
 
+      if (category === 'غيار زيت') {
+        await client.query(
+          'UPDATE cars SET last_oil_change_odometer = current_odometer WHERE id = $1',
+          [car.id]
+        );
+      }
+
       return {
         ok: true,
         expense: {
@@ -848,8 +987,8 @@ router.get('/custody', async (_req, res) => {
          u.phone AS driver_phone,
          u.custody_code,
          u.initial_custody,
-         c.plate_number,
-         c.model AS car_model,
+         car_info.plate_number,
+         car_info.car_model,
          COALESCE(SUM(e.amount) FILTER (WHERE e.payment_source = 'عهدة السائق'), 0) AS total_spent,
          COALESCE(
            SUM(e.amount) FILTER (
@@ -859,10 +998,16 @@ router.get('/custody', async (_req, res) => {
            0
          ) AS spent_with_receipt
        FROM users u
-       LEFT JOIN cars c ON c.driver_id = u.id
+       LEFT JOIN LATERAL (
+         SELECT c.plate_number, c.model AS car_model
+         FROM cars c
+         WHERE c.driver_id = u.id
+         ORDER BY c.id ASC
+         LIMIT 1
+       ) car_info ON TRUE
        LEFT JOIN expenses e ON e.driver_id = u.id
        WHERE u.role = 'driver'
-       GROUP BY u.id, c.id
+       GROUP BY u.id, car_info.plate_number, car_info.car_model
        ORDER BY u.id ASC`
     );
 

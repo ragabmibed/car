@@ -24,6 +24,10 @@ import {
   ChevronDown,
   ChevronUp,
   Bell,
+  Copy,
+  Check,
+  KeyRound,
+  Power,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { ProtectedImageLink } from '../components/ProtectedImageLink';
@@ -71,7 +75,8 @@ export function AdminDashboard() {
 
   // Add car modal/drawer
   const [showAddCar, setShowAddCar] = useState(false);
-  const [driverMode, setDriverMode] = useState<'new' | 'existing' | 'none'>('new');
+  const [creatingCar, setCreatingCar] = useState(false);
+  const [driverMode, setDriverMode] = useState<'existing' | 'none'>('existing');
   const [newCar, setNewCar] = useState({
     code: '',
     plate_number: '',
@@ -80,24 +85,29 @@ export function AdminDashboard() {
     current_odometer: '',
     oil_change_interval_km: '10000',
     driver_id: '',
-    driver_name: '',
-    driver_phone: '',
-    driver_username: '',
-    driver_password: '',
-    initial_custody: '',
   });
 
   // Assign driver inline state for existing unassigned cars
   const [assignCarId, setAssignCarId] = useState<number | null>(null);
-  const [assignDriverName, setAssignDriverName] = useState('');
-  const [assignDriverPhone, setAssignDriverPhone] = useState('');
-  const [assignDriverPassword, setAssignDriverPassword] = useState('');
+  const [assignDriverId, setAssignDriverId] = useState('');
+  const [assigningDriver, setAssigningDriver] = useState(false);
 
   // Topup custody state
   const [topupDriverId, setTopupDriverId] = useState<number | null>(null);
   const [topupAmount, setTopupAmount] = useState('');
 
   const [banner, setBanner] = useState<string | null>(null);
+  const [bannerUsername, setBannerUsername] = useState<string | null>(null);
+  const [copiedUsername, setCopiedUsername] = useState<string | null>(null);
+
+  // Driver management actions state
+  const [togglingDriverId, setTogglingDriverId] = useState<number | null>(null);
+  const [passwordModalDriver, setPasswordModalDriver] = useState<AdminDriverItem | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
+  const [resetPasswordSuccess, setResetPasswordSuccess] = useState(false);
 
   // Standalone Add Driver modal state
   const [showAddDriver, setShowAddDriver] = useState(false);
@@ -105,6 +115,8 @@ export function AdminDashboard() {
     name: '',
     username: '',
     password: '',
+    phone: '',
+    initial_custody: '',
   });
   const [showDriverPassword, setShowDriverPassword] = useState(false);
   const [creatingDriver, setCreatingDriver] = useState(false);
@@ -193,6 +205,8 @@ export function AdminDashboard() {
 
   async function handleCreateCar(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingCar) return;
+    setCreatingCar(true);
     try {
       const payload: Record<string, unknown> = {
         code: newCar.code,
@@ -205,20 +219,17 @@ export function AdminDashboard() {
 
       if (driverMode === 'existing' && newCar.driver_id) {
         payload.driver_id = Number(newCar.driver_id);
-      } else if (driverMode === 'new' && newCar.driver_name.trim()) {
-        payload.driver_name = newCar.driver_name.trim();
-        payload.driver_phone = newCar.driver_phone.trim();
-        payload.driver_username = newCar.driver_username.trim();
-        payload.driver_password = newCar.driver_password;
-        payload.initial_custody = Number(newCar.initial_custody || 0);
       }
 
-      await apiRequest('/api/admin/cars', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const res = await apiRequest<{ car: CarWithOil; driver_username?: string | null }>(
+        '/api/admin/cars',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      );
       setShowAddCar(false);
-      setDriverMode('new');
+      setDriverMode('existing');
       setNewCar({
         code: '',
         plate_number: '',
@@ -227,39 +238,129 @@ export function AdminDashboard() {
         current_odometer: '',
         oil_change_interval_km: '10000',
         driver_id: '',
-        driver_name: '',
-        driver_phone: '',
-        driver_username: '',
-        driver_password: '',
-        initial_custody: '',
       });
-      setBanner('تمت إضافة السيارة وربط السائق بنجاح.');
+      setBanner(
+        res.driver_username
+          ? `تمت إضافة السيارة وربط السائق (@${res.driver_username}) بنجاح.`
+          : 'تمت إضافة السيارة بنجاح.'
+      );
+      setBannerUsername(res.driver_username ?? null);
       await loadAllData();
     } catch (err) {
+      setBannerUsername(null);
       setBanner(err instanceof Error ? err.message : 'تعذر إضافة السيارة.');
+    } finally {
+      setCreatingCar(false);
     }
   }
 
   async function handleAssignDriver(e: React.FormEvent) {
     e.preventDefault();
-    if (!assignCarId || !assignDriverName.trim()) return;
+    if (!assignCarId || !assignDriverId || assigningDriver) return;
+    setAssigningDriver(true);
     try {
-      await apiRequest(`/api/admin/cars/${assignCarId}/driver`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          driver_name: assignDriverName.trim(),
-          driver_phone: assignDriverPhone.trim(),
-          driver_password: assignDriverPassword,
-        }),
-      });
+      const res = await apiRequest<{ car: CarWithOil; driver_username?: string | null }>(
+        `/api/admin/cars/${assignCarId}/driver`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            driver_id: Number(assignDriverId),
+          }),
+        }
+      );
       setAssignCarId(null);
-      setAssignDriverName('');
-      setAssignDriverPhone('');
-      setAssignDriverPassword('');
-      setBanner('تم تخصيص السائق للسيارة بنجاح.');
+      setAssignDriverId('');
+      setBanner(
+        res.driver_username
+          ? `تم تخصيص السائق (@${res.driver_username}) للسيارة بنجاح.`
+          : 'تم تخصيص السائق للسيارة بنجاح.'
+      );
+      setBannerUsername(res.driver_username ?? null);
       await loadAllData();
     } catch (err) {
+      setBannerUsername(null);
       setBanner(err instanceof Error ? err.message : 'تعذر تخصيص السائق.');
+    } finally {
+      setAssigningDriver(false);
+    }
+  }
+
+  async function copyUsername(username: string) {
+    try {
+      await navigator.clipboard.writeText(username);
+      setCopiedUsername(username);
+      setTimeout(() => {
+        setCopiedUsername((prev) => (prev === username ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard API unavailable in some contexts
+    }
+  }
+
+  async function handleToggleDriverActive(drv: AdminDriverItem) {
+    if (togglingDriverId === drv.id) return;
+    setTogglingDriverId(drv.id);
+    setBannerUsername(null);
+    try {
+      const res = await apiRequest<{ driver: { id: number; is_active: boolean } }>(
+        `/api/admin/drivers/${drv.id}/active`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: !drv.is_active }),
+        }
+      );
+      setDrivers((prev) =>
+        prev.map((item) =>
+          item.id === drv.id ? { ...item, is_active: res.driver.is_active } : item
+        )
+      );
+      setBanner(
+        res.driver.is_active
+          ? `تم تفعيل حساب السائق ${drv.name}.`
+          : `تم تعطيل حساب السائق ${drv.name}.`
+      );
+    } catch (err) {
+      setBanner(err instanceof Error ? err.message : 'تعذر تحديث حالة السائق.');
+    } finally {
+      setTogglingDriverId(null);
+    }
+  }
+
+  function openResetPasswordModal(drv: AdminDriverItem) {
+    setPasswordModalDriver(drv);
+    setResetPasswordValue('');
+    setShowResetPassword(false);
+    setResetPasswordError(null);
+    setResetPasswordSuccess(false);
+  }
+
+  function closeResetPasswordModal() {
+    if (resettingPassword) return;
+    setPasswordModalDriver(null);
+    setResetPasswordValue('');
+    setShowResetPassword(false);
+    setResetPasswordError(null);
+    setResetPasswordSuccess(false);
+  }
+
+  async function handleResetDriverPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!passwordModalDriver || resettingPassword) return;
+    setResetPasswordError(null);
+    setResettingPassword(true);
+    try {
+      await apiRequest(`/api/admin/drivers/${passwordModalDriver.id}/password`, {
+        method: 'PATCH',
+        body: JSON.stringify({ password: resetPasswordValue }),
+      });
+      setResetPasswordValue('');
+      setResetPasswordSuccess(true);
+    } catch (err) {
+      setResetPasswordError(
+        err instanceof Error ? err.message : 'تعذر تحديث كلمة مرور السائق.'
+      );
+    } finally {
+      setResettingPassword(false);
     }
   }
 
@@ -280,7 +381,7 @@ export function AdminDashboard() {
   }
 
   function openAddDriverModal() {
-    setNewDriver({ name: '', username: '', password: '' });
+    setNewDriver({ name: '', username: '', password: '', phone: '', initial_custody: '' });
     setShowDriverPassword(false);
     setDriverModalError(null);
     setCreatedDriverUsername(null);
@@ -288,7 +389,7 @@ export function AdminDashboard() {
   }
 
   function closeAddDriverModal() {
-    setNewDriver({ name: '', username: '', password: '' });
+    setNewDriver({ name: '', username: '', password: '', phone: '', initial_custody: '' });
     setShowDriverPassword(false);
     setDriverModalError(null);
     setCreatedDriverUsername(null);
@@ -297,6 +398,7 @@ export function AdminDashboard() {
 
   async function handleCreateDriver(e: React.FormEvent) {
     e.preventDefault();
+    if (creatingDriver) return;
     setDriverModalError(null);
     setCreatingDriver(true);
     try {
@@ -312,11 +414,20 @@ export function AdminDashboard() {
           name: newDriver.name,
           username: newDriver.username,
           password: newDriver.password,
+          phone: newDriver.phone.trim() || undefined,
+          initial_custody: newDriver.initial_custody ? Number(newDriver.initial_custody) : 0,
         }),
       });
-      setNewDriver({ name: '', username: '', password: '' });
+      setNewDriver({ name: '', username: '', password: '', phone: '', initial_custody: '' });
       setShowDriverPassword(false);
       setCreatedDriverUsername(created.username);
+      if (showAddCar) {
+        setDriverMode('existing');
+        setNewCar((prev) => ({ ...prev, driver_id: String(created.id) }));
+      }
+      if (assignCarId !== null) {
+        setAssignDriverId(String(created.id));
+      }
       await loadAllData();
     } catch (err) {
       setDriverModalError(
@@ -588,13 +699,35 @@ export function AdminDashboard() {
 
       <main className="max-w-4xl mx-auto px-4 pt-5 space-y-5">
         {banner && (
-          <div className="flex items-center justify-between bg-blue-50 border border-blue-200 text-blue-800 px-4 py-2.5 rounded-2xl text-sm font-medium">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 text-blue-800 px-4 py-2.5 rounded-2xl text-sm font-medium">
+            <div className="flex items-center gap-2 flex-wrap">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{banner}</span>
+              {bannerUsername && (
+                <button
+                  type="button"
+                  onClick={() => copyUsername(bannerUsername)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-blue-200 text-xs font-bold text-blue-700 hover:bg-blue-100 transition"
+                >
+                  {copiedUsername === bannerUsername ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>تم النسخ</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>نسخ اسم المستخدم</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
             <button
-              onClick={() => setBanner(null)}
+              onClick={() => {
+                setBanner(null);
+                setBannerUsername(null);
+              }}
               className="text-xs font-bold underline"
             >
               إخفاء
@@ -704,7 +837,7 @@ export function AdminDashboard() {
               <div className="flex items-center justify-between mb-3.5">
                 <h2 className="font-bold text-slate-800 text-sm">إجراء سريع</h2>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 <button
                   type="button"
                   onClick={() => openQuickModal('trip')}
@@ -754,6 +887,19 @@ export function AdminDashboard() {
                   </div>
                   <span className="text-xs font-bold text-slate-800">
                     صرف عهدة
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openAddDriverModal}
+                  className="col-span-2 sm:col-span-1 flex flex-col items-center justify-center gap-2.5 p-4 rounded-2xl bg-slate-50 hover:bg-indigo-50 border border-slate-100 hover:border-indigo-200 transition text-center group"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-100 text-indigo-600 flex items-center justify-center group-hover:scale-105 transition">
+                    <UserPlus className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-bold text-slate-800">
+                    إضافة سائق
                   </span>
                 </button>
               </div>
@@ -1129,9 +1275,8 @@ export function AdminDashboard() {
                     <span className="text-xs font-bold text-slate-700">
                       السائق المسؤول
                     </span>
-                    <div className="flex gap-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       {[
-                        { id: 'new', label: 'سائق جديد' },
                         { id: 'existing', label: 'سائق حالي' },
                         { id: 'none', label: 'بدون سائق' },
                       ].map((m) => (
@@ -1139,7 +1284,7 @@ export function AdminDashboard() {
                           key={m.id}
                           type="button"
                           onClick={() =>
-                            setDriverMode(m.id as 'new' | 'existing' | 'none')
+                            setDriverMode(m.id as 'existing' | 'none')
                           }
                           className={`px-2.5 py-1 rounded-lg font-bold border transition ${
                             driverMode === m.id
@@ -1150,71 +1295,16 @@ export function AdminDashboard() {
                           {m.label}
                         </button>
                       ))}
+                      <button
+                        type="button"
+                        onClick={openAddDriverModal}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>+ سائق جديد</span>
+                      </button>
                     </div>
                   </div>
-
-                  {driverMode === 'new' && (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <input
-                        type="text"
-                        placeholder="اسم السائق المسؤول"
-                        value={newCar.driver_name}
-                        onChange={(e) =>
-                          setNewCar({ ...newCar, driver_name: e.target.value })
-                        }
-                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                        required
-                      />
-                      <input
-                        type="text"
-                        placeholder="رقم هاتف السائق"
-                        value={newCar.driver_phone}
-                        onChange={(e) =>
-                          setNewCar({ ...newCar, driver_phone: e.target.value })
-                        }
-                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                      />
-                      <input
-                        type="text"
-                        placeholder="اسم مستخدم للدخول (اختياري)"
-                        value={newCar.driver_username}
-                        onChange={(e) =>
-                          setNewCar({
-                            ...newCar,
-                            driver_username: e.target.value,
-                          })
-                        }
-                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                      />
-                      <input
-                        type="password"
-                        minLength={8}
-                        placeholder="كلمة مرور السائق (8 أحرف على الأقل)"
-                        value={newCar.driver_password}
-                        onChange={(e) =>
-                          setNewCar({
-                            ...newCar,
-                            driver_password: e.target.value,
-                          })
-                        }
-                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                        required
-                      />
-                      <input
-                        type="number"
-                        min="0"
-                        placeholder="العهدة المبدئية ج.م (اختياري)"
-                        value={newCar.initial_custody}
-                        onChange={(e) =>
-                          setNewCar({
-                            ...newCar,
-                            initial_custody: e.target.value,
-                          })
-                        }
-                        className="px-3 py-2 rounded-xl border border-slate-200 text-sm col-span-2"
-                      />
-                    </div>
-                  )}
 
                   {driverMode === 'existing' && (
                     <select
@@ -1226,9 +1316,15 @@ export function AdminDashboard() {
                       required
                     >
                       <option value="">اختر السائق من القائمة</option>
-                      {custodies.map((c) => (
-                        <option key={c.driver_id} value={c.driver_id}>
-                          {c.driver_name} ({c.driver_phone || 'بدون هاتف'})
+                      {drivers.map((drv) => (
+                        <option
+                          key={drv.id}
+                          value={drv.id}
+                          disabled={!drv.is_active}
+                        >
+                          {drv.name} (@{drv.username})
+                          {drv.car_plate ? ` — ${drv.car_plate}` : ''}
+                          {!drv.is_active ? ' [معطّل]' : ''}
                         </option>
                       ))}
                     </select>
@@ -1237,9 +1333,10 @@ export function AdminDashboard() {
 
                 <button
                   type="submit"
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                  disabled={creatingCar}
+                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition"
                 >
-                  حفظ السيارة
+                  {creatingCar ? 'جاري حفظ السيارة...' : 'حفظ السيارة'}
                 </button>
               </form>
             )}
@@ -1317,9 +1414,7 @@ export function AdminDashboard() {
                         type="button"
                         onClick={() => {
                           setAssignCarId(car.id);
-                          setAssignDriverName('');
-                          setAssignDriverPhone('');
-                          setAssignDriverPassword('');
+                          setAssignDriverId('');
                         }}
                         className="text-xs font-bold text-blue-600 hover:underline"
                       >
@@ -1331,45 +1426,52 @@ export function AdminDashboard() {
                   {assignCarId === car.id && (
                     <form
                       onSubmit={handleAssignDriver}
-                      className="pt-2 border-t border-slate-100 flex flex-wrap gap-2"
+                      className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2"
                     >
-                      <input
-                        type="text"
-                        placeholder="اسم السائق"
-                        value={assignDriverName}
-                        onChange={(e) => setAssignDriverName(e.target.value)}
-                        className="flex-1 min-w-[140px] px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
+                      <select
+                        value={assignDriverId}
+                        onChange={(e) => setAssignDriverId(e.target.value)}
+                        className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
                         required
-                      />
-                      <input
-                        type="text"
-                        placeholder="رقم الهاتف"
-                        value={assignDriverPhone}
-                        onChange={(e) => setAssignDriverPhone(e.target.value)}
-                        className="w-32 px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
-                      />
-                      <input
-                        type="password"
-                        minLength={8}
-                        placeholder="كلمة المرور (8+ أحرف)"
-                        value={assignDriverPassword}
-                        onChange={(e) => setAssignDriverPassword(e.target.value)}
-                        className="w-36 px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
-                        required
-                      />
-                      <button
-                        type="submit"
-                        className="bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-xl"
                       >
-                        حفظ
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAssignCarId(null)}
-                        className="text-xs text-slate-500 px-2"
-                      >
-                        إلغاء
-                      </button>
+                        <option value="">اختر السائق من القائمة</option>
+                        {drivers.map((drv) => (
+                          <option
+                            key={drv.id}
+                            value={drv.id}
+                            disabled={!drv.is_active}
+                          >
+                            {drv.name} (@{drv.username})
+                            {drv.car_plate ? ` — ${drv.car_plate}` : ''}
+                            {!drv.is_active ? ' [معطّل]' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={openAddDriverModal}
+                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold transition"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>+ سائق جديد</span>
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={assigningDriver || !assignDriverId}
+                          className="bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition"
+                        >
+                          {assigningDriver ? 'جاري التخصيص...' : 'حفظ'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAssignCarId(null)}
+                          disabled={assigningDriver}
+                          className="text-xs text-slate-500 px-2 py-2"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
                     </form>
                   )}
                 </div>
@@ -1378,10 +1480,18 @@ export function AdminDashboard() {
 
             {/* Drivers List */}
             <section className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-slate-900">
                   قائمة السائقين ({drivers.length})
                 </h3>
+                <button
+                  type="button"
+                  onClick={openAddDriverModal}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-700"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>إضافة سائق</span>
+                </button>
               </div>
 
               {drivers.length === 0 ? (
@@ -1391,23 +1501,73 @@ export function AdminDashboard() {
                   {drivers.map((drv) => (
                     <div
                       key={drv.id}
-                      className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
                     >
-                      <div>
-                        <div className="font-bold text-slate-900">{drv.name}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          @{drv.username} • {drv.car_plate || 'بدون سيارة'}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-900">{drv.name}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                              drv.is_active
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {drv.is_active ? 'نشط' : 'معطّل'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 mt-1">
+                          <span className="font-mono text-slate-700">@{drv.username}</span>
+                          <button
+                            type="button"
+                            onClick={() => copyUsername(drv.username)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 transition"
+                            title="نسخ اسم المستخدم"
+                          >
+                            {copiedUsername === drv.username ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span className="text-emerald-700">تم النسخ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>نسخ</span>
+                              </>
+                            )}
+                          </button>
+                          <span>• {drv.car_plate || 'بدون سيارة'}</span>
                         </div>
                       </div>
-                      <span
-                        className={`px-2.5 py-1 rounded-full font-bold text-[11px] ${
-                          drv.is_active
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-red-100 text-red-700'
-                        }`}
-                      >
-                        {drv.is_active ? 'نشط' : 'معطّل'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDriverActive(drv)}
+                          disabled={togglingDriverId === drv.id}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] border transition disabled:opacity-60 ${
+                            drv.is_active
+                              ? 'bg-white border-amber-200 text-amber-700 hover:bg-amber-50'
+                              : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                          }`}
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          <span>
+                            {togglingDriverId === drv.id
+                              ? 'جاري...'
+                              : drv.is_active
+                                ? 'تعطيل'
+                                : 'تفعيل'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openResetPasswordModal(drv)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 transition"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>كلمة المرور</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1489,10 +1649,18 @@ export function AdminDashboard() {
 
             {/* Drivers List */}
             <section className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-slate-900">
                   قائمة السائقين ({drivers.length})
                 </h3>
+                <button
+                  type="button"
+                  onClick={openAddDriverModal}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-700"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>إضافة سائق</span>
+                </button>
               </div>
 
               {drivers.length === 0 ? (
@@ -1502,23 +1670,73 @@ export function AdminDashboard() {
                   {drivers.map((drv) => (
                     <div
                       key={drv.id}
-                      className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
                     >
-                      <div>
-                        <div className="font-bold text-slate-900">{drv.name}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          @{drv.username} • {drv.car_plate || 'بدون سيارة'}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-900">{drv.name}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                              drv.is_active
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {drv.is_active ? 'نشط' : 'معطّل'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 mt-1">
+                          <span className="font-mono text-slate-700">@{drv.username}</span>
+                          <button
+                            type="button"
+                            onClick={() => copyUsername(drv.username)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 transition"
+                            title="نسخ اسم المستخدم"
+                          >
+                            {copiedUsername === drv.username ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span className="text-emerald-700">تم النسخ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>نسخ</span>
+                              </>
+                            )}
+                          </button>
+                          <span>• {drv.car_plate || 'بدون سيارة'}</span>
                         </div>
                       </div>
-                      <span
-                        className={`px-2.5 py-1 rounded-full font-bold text-[11px] ${
-                          drv.is_active
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-red-100 text-red-700'
-                        }`}
-                      >
-                        {drv.is_active ? 'نشط' : 'معطّل'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDriverActive(drv)}
+                          disabled={togglingDriverId === drv.id}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] border transition disabled:opacity-60 ${
+                            drv.is_active
+                              ? 'bg-white border-amber-200 text-amber-700 hover:bg-amber-50'
+                              : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                          }`}
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          <span>
+                            {togglingDriverId === drv.id
+                              ? 'جاري...'
+                              : drv.is_active
+                                ? 'تعطيل'
+                                : 'تفعيل'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openResetPasswordModal(drv)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 transition"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>كلمة المرور</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1530,13 +1748,23 @@ export function AdminDashboard() {
         {/* TAB 4: EXPENSES (Matching Canvas Image 4) */}
         {tab === 'expenses' && (
           <div className="space-y-4">
-            <div>
-              <h2 className="text-lg font-extrabold text-slate-900">
-                المصروفات والفواتير
-              </h2>
-              <p className="text-xs text-slate-500">
-                وقود، كارتات، صيانة، غيار زيت، وإكراميات
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">
+                  المصروفات والفواتير
+                </h2>
+                <p className="text-xs text-slate-500">
+                  وقود، كارتات، صيانة، غيار زيت، وإكراميات
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openQuickModal('expense')}
+                className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl transition shadow-sm shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة مصروف</span>
+              </button>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -1608,10 +1836,18 @@ export function AdminDashboard() {
 
             {/* Drivers List */}
             <section className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-slate-900">
                   قائمة السائقين ({drivers.length})
                 </h3>
+                <button
+                  type="button"
+                  onClick={openAddDriverModal}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-700"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>إضافة سائق</span>
+                </button>
               </div>
 
               {drivers.length === 0 ? (
@@ -1621,23 +1857,73 @@ export function AdminDashboard() {
                   {drivers.map((drv) => (
                     <div
                       key={drv.id}
-                      className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs"
                     >
-                      <div>
-                        <div className="font-bold text-slate-900">{drv.name}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          @{drv.username} • {drv.car_plate || 'بدون سيارة'}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-slate-900">{drv.name}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                              drv.is_active
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {drv.is_active ? 'نشط' : 'معطّل'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 mt-1">
+                          <span className="font-mono text-slate-700">@{drv.username}</span>
+                          <button
+                            type="button"
+                            onClick={() => copyUsername(drv.username)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 transition"
+                            title="نسخ اسم المستخدم"
+                          >
+                            {copiedUsername === drv.username ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                <span className="text-emerald-700">تم النسخ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>نسخ</span>
+                              </>
+                            )}
+                          </button>
+                          <span>• {drv.car_plate || 'بدون سيارة'}</span>
                         </div>
                       </div>
-                      <span
-                        className={`px-2.5 py-1 rounded-full font-bold text-[11px] ${
-                          drv.is_active
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-red-100 text-red-700'
-                        }`}
-                      >
-                        {drv.is_active ? 'نشط' : 'معطّل'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleDriverActive(drv)}
+                          disabled={togglingDriverId === drv.id}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] border transition disabled:opacity-60 ${
+                            drv.is_active
+                              ? 'bg-white border-amber-200 text-amber-700 hover:bg-amber-50'
+                              : 'bg-white border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                          }`}
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          <span>
+                            {togglingDriverId === drv.id
+                              ? 'جاري...'
+                              : drv.is_active
+                                ? 'تعطيل'
+                                : 'تفعيل'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openResetPasswordModal(drv)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-bold text-[11px] bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 transition"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          <span>كلمة المرور</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1896,11 +2182,30 @@ export function AdminDashboard() {
                     <CheckCircle2 className="w-5 h-5 shrink-0" />
                     <span>تم إنشاء حساب السائق بنجاح</span>
                   </div>
-                  <div className="text-xs text-slate-700">
-                    اسم المستخدم:{' '}
-                    <strong className="font-mono text-slate-900">
-                      {createdDriverUsername}
-                    </strong>
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
+                    <div>
+                      اسم المستخدم:{' '}
+                      <strong className="font-mono text-slate-900">
+                        {createdDriverUsername}
+                      </strong>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyUsername(createdDriverUsername)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition shrink-0"
+                    >
+                      {copiedUsername === createdDriverUsername ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>تم النسخ</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>نسخ</span>
+                        </>
+                      )}
+                    </button>
                   </div>
                   <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
                     سجّل بيانات الدخول، كلمة المرور لن تظهر مرة أخرى
@@ -1995,6 +2300,43 @@ export function AdminDashboard() {
                   </div>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      رقم الهاتف (اختياري)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={30}
+                      placeholder="مثال: 01012345678"
+                      value={newDriver.phone}
+                      onChange={(e) =>
+                        setNewDriver({ ...newDriver, phone: e.target.value })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      العهدة المبدئية ج.م (اختياري)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="مثال: 1000"
+                      value={newDriver.initial_custody}
+                      onChange={(e) =>
+                        setNewDriver({
+                          ...newDriver,
+                          initial_custody: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    />
+                  </div>
+                </div>
+
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="submit"
@@ -2008,6 +2350,151 @@ export function AdminDashboard() {
                     onClick={closeAddDriverModal}
                     disabled={creatingDriver}
                     className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Reset Driver Password Modal */}
+      {passwordModalDriver && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4"
+          onClick={closeResetPasswordModal}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-blue-600 shrink-0" />
+                <span>تغيير كلمة مرور السائق</span>
+              </h3>
+              <button
+                type="button"
+                onClick={closeResetPasswordModal}
+                disabled={resettingPassword}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-60"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-100 rounded-xl px-3 py-2">
+              السائق: <strong className="text-slate-900">{passwordModalDriver.name}</strong>{' '}
+              (<span className="font-mono">@{passwordModalDriver.username}</span>)
+            </div>
+
+            {resetPasswordSuccess ? (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-3 rounded-2xl text-xs font-bold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>تم تحديث كلمة مرور السائق بنجاح.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeResetPasswordModal}
+                  className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                >
+                  إغلاق
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleResetDriverPassword} className="space-y-3">
+                {resetPasswordError && (
+                  <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-xl text-xs font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{resetPasswordError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    كلمة المرور الجديدة (8 أحرف على الأقل)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      minLength={8}
+                      placeholder="••••••••"
+                      value={resetPasswordValue}
+                      onChange={(e) => setResetPasswordValue(e.target.value)}
+                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((v) => !v)}
+                      className="absolute left-3 top-2.5 text-slate-400 hover:text-slate-600"
+                      aria-label={
+                        showResetPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'
+                      }
+                    >
+                      {showResetPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      رقم الهاتف (اختياري)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={30}
+                      placeholder="مثال: 01012345678"
+                      value={newDriver.phone}
+                      onChange={(e) =>
+                        setNewDriver({ ...newDriver, phone: e.target.value })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      العهدة المبدئية ج.م (اختياري)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="مثال: 1000"
+                      value={newDriver.initial_custody}
+                      onChange={(e) =>
+                        setNewDriver({
+                          ...newDriver,
+                          initial_custody: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={resettingPassword}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs transition"
+                  >
+                    {resettingPassword ? 'جاري التحديث...' : 'حفظ كلمة المرور'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeResetPasswordModal}
+                    disabled={resettingPassword}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-60"
                   >
                     إلغاء
                   </button>
@@ -2366,6 +2853,20 @@ export function AdminDashboard() {
                       <option value="عهدة السائق">عهدة السائق</option>
                       <option value="خزينة الشركة">خزينة الشركة</option>
                     </select>
+                    {quickExpense.paymentSource === 'عهدة السائق' &&
+                      quickExpense.driverId && (() => {
+                        const cust = custodies.find(
+                          (c) => String(c.driver_id) === quickExpense.driverId
+                        );
+                        return cust ? (
+                          <p className="text-[11px] text-slate-500 mt-1">
+                            العهدة المتاحة:{' '}
+                            <strong className="text-emerald-700">
+                              {formatCurrency(cust.remaining_custody)}
+                            </strong>
+                          </p>
+                        ) : null;
+                      })()}
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -2551,6 +3052,151 @@ export function AdminDashboard() {
                     onClick={closeQuickModal}
                     disabled={quickSubmitting}
                     className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Reset Driver Password Modal */}
+      {passwordModalDriver && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4"
+          onClick={closeResetPasswordModal}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-blue-600 shrink-0" />
+                <span>تغيير كلمة مرور السائق</span>
+              </h3>
+              <button
+                type="button"
+                onClick={closeResetPasswordModal}
+                disabled={resettingPassword}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-60"
+                aria-label="إغلاق"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-100 rounded-xl px-3 py-2">
+              السائق: <strong className="text-slate-900">{passwordModalDriver.name}</strong>{' '}
+              (<span className="font-mono">@{passwordModalDriver.username}</span>)
+            </div>
+
+            {resetPasswordSuccess ? (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 py-3 rounded-2xl text-xs font-bold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>تم تحديث كلمة مرور السائق بنجاح.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeResetPasswordModal}
+                  className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl text-sm transition"
+                >
+                  إغلاق
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleResetDriverPassword} className="space-y-3">
+                {resetPasswordError && (
+                  <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-xl text-xs font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{resetPasswordError}</span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    كلمة المرور الجديدة (8 أحرف على الأقل)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      minLength={8}
+                      placeholder="••••••••"
+                      value={resetPasswordValue}
+                      onChange={(e) => setResetPasswordValue(e.target.value)}
+                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((v) => !v)}
+                      className="absolute left-3 top-2.5 text-slate-400 hover:text-slate-600"
+                      aria-label={
+                        showResetPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'
+                      }
+                    >
+                      {showResetPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      رقم الهاتف (اختياري)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={30}
+                      placeholder="مثال: 01012345678"
+                      value={newDriver.phone}
+                      onChange={(e) =>
+                        setNewDriver({ ...newDriver, phone: e.target.value })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      العهدة المبدئية ج.م (اختياري)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="مثال: 1000"
+                      value={newDriver.initial_custody}
+                      onChange={(e) =>
+                        setNewDriver({
+                          ...newDriver,
+                          initial_custody: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={resettingPassword}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-xs transition"
+                  >
+                    {resettingPassword ? 'جاري التحديث...' : 'حفظ كلمة المرور'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeResetPasswordModal}
+                    disabled={resettingPassword}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-60"
                   >
                     إلغاء
                   </button>

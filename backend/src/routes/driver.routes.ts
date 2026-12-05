@@ -76,7 +76,7 @@ router.get('/dashboard', async (req, res) => {
         [driverId]
       ),
       pool.query<CarRow>(
-        'SELECT * FROM cars WHERE driver_id = $1 LIMIT 1',
+        'SELECT * FROM cars WHERE driver_id = $1 ORDER BY id ASC LIMIT 1',
         [driverId]
       ),
       getDriverCustodySummary(driverId),
@@ -144,7 +144,7 @@ router.post('/trips', uploadImage.single('odometerImage'), async (req, res, next
 
     const outcome = await withTransaction(async (client) => {
       const carRes = await client.query<CarRow>(
-        'SELECT * FROM cars WHERE driver_id = $1 FOR UPDATE',
+        'SELECT * FROM cars WHERE driver_id = $1 ORDER BY id ASC LIMIT 1 FOR UPDATE',
         [driverId]
       );
       const car = carRes.rows[0];
@@ -231,7 +231,7 @@ router.post('/expenses', uploadImage.single('receiptImage'), async (req, res, ne
       }
 
       const carRes = await client.query<CarRow>(
-        'SELECT * FROM cars WHERE driver_id = $1 FOR UPDATE',
+        'SELECT * FROM cars WHERE driver_id = $1 ORDER BY id ASC LIMIT 1 FOR UPDATE',
         [driverId]
       );
       const car = carRes.rows[0];
