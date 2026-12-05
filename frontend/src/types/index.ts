@@ -14,6 +14,7 @@ export interface CarWithOil {
   code: string;
   plate_number: string;
   model: string;
+  model_year?: number | null;
   fuel_type: string;
   driver_id: number | null;
   driver_name?: string | null;
@@ -92,6 +93,7 @@ export interface FuelAnalyticsItem {
   code: string;
   plate_number: string;
   model: string;
+  model_year?: number | null;
   fuel_type: string;
   total_distance_km: number;
   total_fuel_liters: number;
@@ -128,6 +130,9 @@ export interface AdminDriverItem {
   id: number;
   name: string;
   username: string;
+  phone?: string | null;
+  license_number?: string | null;
+  license_expiry_date?: string | null;
   is_active: boolean;
   car_plate: string | null;
 }

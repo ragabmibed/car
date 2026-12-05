@@ -30,6 +30,7 @@ import {
   Power,
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
+import { AddDriverModal, CreatedDriverInfo } from '../components/AddDriverModal';
 import { ProtectedImageLink } from '../components/ProtectedImageLink';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -76,14 +77,17 @@ export function AdminDashboard() {
   // Add car modal/drawer
   const [showAddCar, setShowAddCar] = useState(false);
   const [creatingCar, setCreatingCar] = useState(false);
+  const [pendingCarDriverId, setPendingCarDriverId] = useState<number | null>(null);
   const [driverMode, setDriverMode] = useState<'existing' | 'none'>('existing');
   const [newCar, setNewCar] = useState({
     code: '',
     plate_number: '',
     model: '',
+    model_year: '',
     fuel_type: 'سولار',
     current_odometer: '',
     oil_change_interval_km: '10000',
+    license_expiry: '',
     driver_id: '',
   });
 
@@ -111,17 +115,6 @@ export function AdminDashboard() {
 
   // Standalone Add Driver modal state
   const [showAddDriver, setShowAddDriver] = useState(false);
-  const [newDriver, setNewDriver] = useState({
-    name: '',
-    username: '',
-    password: '',
-    phone: '',
-    initial_custody: '',
-  });
-  const [showDriverPassword, setShowDriverPassword] = useState(false);
-  const [creatingDriver, setCreatingDriver] = useState(false);
-  const [driverModalError, setDriverModalError] = useState<string | null>(null);
-  const [createdDriverUsername, setCreatedDriverUsername] = useState<string | null>(null);
 
   // Quick Add modal state
   type QuickActionType = 'trip' | 'expense' | 'oil' | 'custody';
@@ -212,9 +205,11 @@ export function AdminDashboard() {
         code: newCar.code,
         plate_number: newCar.plate_number,
         model: newCar.model,
+        model_year: newCar.model_year ? Number(newCar.model_year) : null,
         fuel_type: newCar.fuel_type,
         current_odometer: Number(newCar.current_odometer || 0),
         oil_change_interval_km: Number(newCar.oil_change_interval_km || 10000),
+        license_expiry: newCar.license_expiry || null,
       };
 
       if (driverMode === 'existing' && newCar.driver_id) {
@@ -228,15 +223,18 @@ export function AdminDashboard() {
           body: JSON.stringify(payload),
         }
       );
+      setPendingCarDriverId(null);
       setShowAddCar(false);
       setDriverMode('existing');
       setNewCar({
         code: '',
         plate_number: '',
         model: '',
+        model_year: '',
         fuel_type: 'سولار',
         current_odometer: '',
         oil_change_interval_km: '10000',
+        license_expiry: '',
         driver_id: '',
       });
       setBanner(
@@ -247,8 +245,21 @@ export function AdminDashboard() {
       setBannerUsername(res.driver_username ?? null);
       await loadAllData();
     } catch (err) {
-      setBannerUsername(null);
-      setBanner(err instanceof Error ? err.message : 'تعذر إضافة السيارة.');
+      const baseMsg = err instanceof Error ? err.message : 'تعذر إضافة السيارة.';
+      if (
+        pendingCarDriverId !== null &&
+        driverMode === 'existing' &&
+        newCar.driver_id === String(pendingCarDriverId)
+      ) {
+        await cleanupPendingCarDriver(pendingCarDriverId);
+        setPendingCarDriverId(null);
+        await loadAllData();
+        setBannerUsername(null);
+        setBanner(`${baseMsg} (تم التراجع عن السائق المؤقت لعدم بقاء سجل غير مرتبط).`);
+      } else {
+        setBannerUsername(null);
+        setBanner(baseMsg);
+      }
     } finally {
       setCreatingCar(false);
     }
@@ -380,62 +391,45 @@ export function AdminDashboard() {
     await loadAllData();
   }
 
+  async function cleanupPendingCarDriver(driverId: number) {
+    try {
+      await apiRequest(`/api/admin/drivers/${driverId}`, { method: 'DELETE' });
+      setDrivers((prev) => prev.filter((d) => d.id !== driverId));
+      setNewCar((prev) =>
+        prev.driver_id === String(driverId) ? { ...prev, driver_id: '' } : prev
+      );
+    } catch {
+      // Best-effort cleanup if driver was already linked or removed
+    }
+  }
+
+  function handleToggleAddCar() {
+    if (showAddCar && pendingCarDriverId !== null) {
+      const idToClean = pendingCarDriverId;
+      setPendingCarDriverId(null);
+      void cleanupPendingCarDriver(idToClean).then(() => loadAllData());
+    }
+    setShowAddCar((v) => !v);
+  }
+
   function openAddDriverModal() {
-    setNewDriver({ name: '', username: '', password: '', phone: '', initial_custody: '' });
-    setShowDriverPassword(false);
-    setDriverModalError(null);
-    setCreatedDriverUsername(null);
     setShowAddDriver(true);
   }
 
   function closeAddDriverModal() {
-    setNewDriver({ name: '', username: '', password: '', phone: '', initial_custody: '' });
-    setShowDriverPassword(false);
-    setDriverModalError(null);
-    setCreatedDriverUsername(null);
     setShowAddDriver(false);
   }
 
-  async function handleCreateDriver(e: React.FormEvent) {
-    e.preventDefault();
-    if (creatingDriver) return;
-    setDriverModalError(null);
-    setCreatingDriver(true);
-    try {
-      const created = await apiRequest<{
-        id: number;
-        name: string;
-        username: string;
-        role: string;
-        is_active: boolean;
-      }>('/api/admin/drivers', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: newDriver.name,
-          username: newDriver.username,
-          password: newDriver.password,
-          phone: newDriver.phone.trim() || undefined,
-          initial_custody: newDriver.initial_custody ? Number(newDriver.initial_custody) : 0,
-        }),
-      });
-      setNewDriver({ name: '', username: '', password: '', phone: '', initial_custody: '' });
-      setShowDriverPassword(false);
-      setCreatedDriverUsername(created.username);
-      if (showAddCar) {
-        setDriverMode('existing');
-        setNewCar((prev) => ({ ...prev, driver_id: String(created.id) }));
-      }
-      if (assignCarId !== null) {
-        setAssignDriverId(String(created.id));
-      }
-      await loadAllData();
-    } catch (err) {
-      setDriverModalError(
-        err instanceof Error ? err.message : 'تعذر إنشاء حساب السائق.'
-      );
-    } finally {
-      setCreatingDriver(false);
+  async function handleDriverCreated(created: CreatedDriverInfo) {
+    if (showAddCar) {
+      setPendingCarDriverId(created.id);
+      setDriverMode('existing');
+      setNewCar((prev) => ({ ...prev, driver_id: String(created.id) }));
     }
+    if (assignCarId !== null) {
+      setAssignDriverId(String(created.id));
+    }
+    await loadAllData();
   }
 
   async function handleQuickRefresh() {
@@ -1203,7 +1197,7 @@ export function AdminDashboard() {
                   <span>إضافة سائق</span>
                 </button>
                 <button
-                  onClick={() => setShowAddCar((v) => !v)}
+                  onClick={handleToggleAddCar}
                   className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl transition"
                 >
                   <Plus className="w-4 h-4" />
@@ -1213,132 +1207,272 @@ export function AdminDashboard() {
             </div>
 
             {showAddCar && (
-              <form
-                onSubmit={handleCreateCar}
-                className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3"
+              <div
+                className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4"
+                onClick={() => {
+                  if (!creatingCar) handleToggleAddCar();
+                }}
               >
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    placeholder="الكود (مثال: CAR-04)"
-                    value={newCar.code}
-                    onChange={(e) => setNewCar({ ...newCar, code: e.target.value })}
-                    className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="رقم اللوحة"
-                    value={newCar.plate_number}
-                    onChange={(e) =>
-                      setNewCar({ ...newCar, plate_number: e.target.value })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                    required
-                  />
-                  <input
-                    type="text"
-                    placeholder="الموديل (مثال: نيسان نقل 2023)"
-                    value={newCar.model}
-                    onChange={(e) =>
-                      setNewCar({ ...newCar, model: e.target.value })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200 text-sm col-span-2"
-                    required
-                  />
-                  <input
-                    type="number"
-                    placeholder="العداد الحالي"
-                    value={newCar.current_odometer}
-                    onChange={(e) =>
-                      setNewCar({ ...newCar, current_odometer: e.target.value })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                    required
-                  />
-                  <select
-                    value={newCar.fuel_type}
-                    onChange={(e) =>
-                      setNewCar({ ...newCar, fuel_type: e.target.value })
-                    }
-                    className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                  >
-                    <option value="سولار">سولار</option>
-                    <option value="بنزين 92">بنزين 92</option>
-                    <option value="بنزين 95">بنزين 95</option>
-                  </select>
-                </div>
+                <form
+                  onSubmit={handleCreateCar}
+                  onClick={(e) => e.stopPropagation()}
+                  className="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-2xl border border-slate-100 space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                      <span className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                        <Truck className="w-4 h-4" />
+                      </span>
+                      <span>تكويد سيارة جديدة بالأسطول</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={handleToggleAddCar}
+                      disabled={creatingCar}
+                      className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-60"
+                      aria-label="إغلاق"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
 
-                {/* Driver Assignment Section */}
-                <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-700">
-                      السائق المسؤول
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      {[
-                        { id: 'existing', label: 'سائق حالي' },
-                        { id: 'none', label: 'بدون سائق' },
-                      ].map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() =>
-                            setDriverMode(m.id as 'existing' | 'none')
-                          }
-                          className={`px-2.5 py-1 rounded-lg font-bold border transition ${
-                            driverMode === m.id
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-slate-50 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={openAddDriverModal}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition"
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        كود السيارة (ID)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="مثال: CAR-04"
+                        value={newCar.code}
+                        onChange={(e) => setNewCar({ ...newCar, code: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        رقم اللوحة
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="مثال: ط د س 4598"
+                        value={newCar.plate_number}
+                        onChange={(e) =>
+                          setNewCar({ ...newCar, plate_number: e.target.value })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        الموديل والنوع
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="مثال: إيسوزو جامبو 7000"
+                        value={newCar.model}
+                        onChange={(e) =>
+                          setNewCar({ ...newCar, model: e.target.value })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        سنة الصنع (اختياري)
+                      </label>
+                      <input
+                        type="number"
+                        min={1980}
+                        max={2035}
+                        placeholder="مثال: 2023"
+                        value={newCar.model_year}
+                        onChange={(e) =>
+                          setNewCar({ ...newCar, model_year: e.target.value })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        نوع الوقود
+                      </label>
+                      <select
+                        value={newCar.fuel_type}
+                        onChange={(e) =>
+                          setNewCar({ ...newCar, fuel_type: e.target.value })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-blue-500 outline-none"
                       >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>+ سائق جديد</span>
-                      </button>
+                        <option value="سولار">سولار (ديزل)</option>
+                        <option value="بنزين 92">بنزين 92</option>
+                        <option value="بنزين 95">بنزين 95</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        قراءة العداد الحالي (كم)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="مثال: 85000"
+                        value={newCar.current_odometer}
+                        onChange={(e) =>
+                          setNewCar({ ...newCar, current_odometer: e.target.value })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        فترة غيار الزيت (كم)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        placeholder="10000"
+                        value={newCar.oil_change_interval_km}
+                        onChange={(e) =>
+                          setNewCar({
+                            ...newCar,
+                            oil_change_interval_km: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        انتهاء رخصة السيارة (اختياري)
+                      </label>
+                      <input
+                        type="date"
+                        value={newCar.license_expiry}
+                        onChange={(e) =>
+                          setNewCar({ ...newCar, license_expiry: e.target.value })
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
+                      />
                     </div>
                   </div>
 
-                  {driverMode === 'existing' && (
-                    <select
-                      value={newCar.driver_id}
-                      onChange={(e) =>
-                        setNewCar({ ...newCar, driver_id: e.target.value })
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
-                      required
-                    >
-                      <option value="">اختر السائق من القائمة</option>
-                      {drivers.map((drv) => (
-                        <option
-                          key={drv.id}
-                          value={drv.id}
-                          disabled={!drv.is_active}
+                  {/* Driver Assignment Section */}
+                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">
+                        بيانات السائق المعين
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {[
+                          { id: 'existing', label: 'سائق حالي' },
+                          { id: 'none', label: 'بدون سائق' },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              setDriverMode(m.id as 'existing' | 'none')
+                            }
+                            className={`px-2.5 py-1 rounded-lg font-bold border transition ${
+                              driverMode === m.id
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-slate-50 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={openAddDriverModal}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition"
                         >
-                          {drv.name} (@{drv.username})
-                          {drv.car_plate ? ` — ${drv.car_plate}` : ''}
-                          {!drv.is_active ? ' [معطّل]' : ''}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>+ سائق جديد</span>
+                        </button>
+                      </div>
+                    </div>
 
-                <button
-                  type="submit"
-                  disabled={creatingCar}
-                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition"
-                >
-                  {creatingCar ? 'جاري حفظ السيارة...' : 'حفظ السيارة'}
-                </button>
-              </form>
+                    {driverMode === 'existing' && (
+                      <div className="space-y-2">
+                        <select
+                          value={newCar.driver_id}
+                          onChange={(e) =>
+                            setNewCar({ ...newCar, driver_id: e.target.value })
+                          }
+                          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white focus:border-blue-500 outline-none"
+                          required
+                        >
+                          <option value="">اختر السائق من القائمة</option>
+                          {drivers.map((drv) => (
+                            <option
+                              key={drv.id}
+                              value={drv.id}
+                              disabled={!drv.is_active}
+                            >
+                              {drv.name} (@{drv.username})
+                              {drv.car_plate ? ` — ${drv.car_plate}` : ''}
+                              {!drv.is_active ? ' [معطّل]' : ''}
+                            </option>
+                          ))}
+                        </select>
+
+                        {newCar.driver_id && (() => {
+                          const selectedDrv = drivers.find(
+                            (d) => String(d.id) === newCar.driver_id
+                          );
+                          if (!selectedDrv) return null;
+                          return (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-50 border border-slate-100 rounded-xl p-2.5 text-[11px] text-slate-600">
+                              <div>
+                                <span className="text-slate-400">الموبايل: </span>
+                                <strong className="text-slate-800">
+                                  {selectedDrv.phone || 'غير مسجل'}
+                                </strong>
+                              </div>
+                              <div>
+                                <span className="text-slate-400">رقم الرخصة: </span>
+                                <strong className="text-slate-800">
+                                  {selectedDrv.license_number || 'غير مسجل'}
+                                </strong>
+                              </div>
+                              <div>
+                                <span className="text-slate-400">انتهاء الرخصة: </span>
+                                <strong className="text-slate-800">
+                                  {selectedDrv.license_expiry_date || 'غير مسجل'}
+                                </strong>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={creatingCar}
+                      className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition shadow-sm"
+                    >
+                      {creatingCar ? 'جاري حفظ السيارة...' : 'حفظ وإضافة للأسطول'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleAddCar}
+                      disabled={creatingCar}
+                      className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                </form>
+              </div>
             )}
 
             <div className="space-y-3">
@@ -2150,215 +2284,12 @@ export function AdminDashboard() {
         )}
       </main>
 
-      {/* Add Driver Modal */}
-      {showAddDriver && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4"
-          onClick={closeAddDriverModal}
-        >
-          <div
-            className="bg-white rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-blue-600" />
-                <span>إضافة سائق جديد</span>
-              </h3>
-              <button
-                type="button"
-                onClick={closeAddDriverModal}
-                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700"
-                aria-label="إغلاق"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {createdDriverUsername ? (
-              <div className="space-y-4">
-                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-2">
-                  <div className="flex items-center gap-2 text-emerald-800 font-bold text-sm">
-                    <CheckCircle2 className="w-5 h-5 shrink-0" />
-                    <span>تم إنشاء حساب السائق بنجاح</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
-                    <div>
-                      اسم المستخدم:{' '}
-                      <strong className="font-mono text-slate-900">
-                        {createdDriverUsername}
-                      </strong>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => copyUsername(createdDriverUsername)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-xs font-bold text-emerald-700 hover:bg-emerald-100 transition shrink-0"
-                    >
-                      {copiedUsername === createdDriverUsername ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>تم النسخ</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>نسخ</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-                    سجّل بيانات الدخول، كلمة المرور لن تظهر مرة أخرى
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={closeAddDriverModal}
-                  className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl text-sm transition"
-                >
-                  إغلاق
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleCreateDriver} className="space-y-3">
-                {driverModalError && (
-                  <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-xl text-xs font-semibold">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>{driverModalError}</span>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    الاسم
-                  </label>
-                  <input
-                    type="text"
-                    minLength={2}
-                    maxLength={60}
-                    placeholder="مثال: علي حسن"
-                    value={newDriver.name}
-                    onChange={(e) =>
-                      setNewDriver({ ...newDriver, name: e.target.value })
-                    }
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    اسم المستخدم
-                  </label>
-                  <input
-                    type="text"
-                    minLength={3}
-                    maxLength={30}
-                    placeholder="مثال: ahmed hamdy أو احمد حمدى"
-                    value={newDriver.username}
-                    onChange={(e) =>
-                      setNewDriver({ ...newDriver, username: e.target.value })
-                    }
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    كلمة المرور (8 أحرف على الأقل)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showDriverPassword ? 'text' : 'password'}
-                      minLength={8}
-                      placeholder="••••••••"
-                      value={newDriver.password}
-                      onChange={(e) =>
-                        setNewDriver({ ...newDriver, password: e.target.value })
-                      }
-                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowDriverPassword((v) => !v)}
-                      className="absolute left-3 top-2.5 text-slate-400 hover:text-slate-600"
-                      aria-label={
-                        showDriverPassword
-                          ? 'إخفاء كلمة المرور'
-                          : 'إظهار كلمة المرور'
-                      }
-                    >
-                      {showDriverPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      رقم الهاتف (اختياري)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={30}
-                      placeholder="مثال: 01012345678"
-                      value={newDriver.phone}
-                      onChange={(e) =>
-                        setNewDriver({ ...newDriver, phone: e.target.value })
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      العهدة المبدئية ج.م (اختياري)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      placeholder="مثال: 1000"
-                      value={newDriver.initial_custody}
-                      onChange={(e) =>
-                        setNewDriver({
-                          ...newDriver,
-                          initial_custody: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="submit"
-                    disabled={creatingDriver}
-                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl text-sm transition"
-                  >
-                    {creatingDriver ? 'جاري الحفظ...' : 'حفظ السائق'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={closeAddDriverModal}
-                    disabled={creatingDriver}
-                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
-                  >
-                    إلغاء
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Shared Add Driver Modal */}
+      <AddDriverModal
+        isOpen={showAddDriver}
+        onClose={closeAddDriverModal}
+        onCreated={handleDriverCreated}
+      />
 
       {/* Reset Driver Password Modal */}
       {passwordModalDriver && (
@@ -2442,43 +2373,6 @@ export function AdminDashboard() {
                         <Eye className="w-4 h-4" />
                       )}
                     </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      رقم الهاتف (اختياري)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={30}
-                      placeholder="مثال: 01012345678"
-                      value={newDriver.phone}
-                      onChange={(e) =>
-                        setNewDriver({ ...newDriver, phone: e.target.value })
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      العهدة المبدئية ج.م (اختياري)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      placeholder="مثال: 1000"
-                      value={newDriver.initial_custody}
-                      onChange={(e) =>
-                        setNewDriver({
-                          ...newDriver,
-                          initial_custody: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    />
                   </div>
                 </div>
 
@@ -3144,43 +3038,6 @@ export function AdminDashboard() {
                         <Eye className="w-4 h-4" />
                       )}
                     </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      رقم الهاتف (اختياري)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={30}
-                      placeholder="مثال: 01012345678"
-                      value={newDriver.phone}
-                      onChange={(e) =>
-                        setNewDriver({ ...newDriver, phone: e.target.value })
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      العهدة المبدئية ج.م (اختياري)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      placeholder="مثال: 1000"
-                      value={newDriver.initial_custody}
-                      onChange={(e) =>
-                        setNewDriver({
-                          ...newDriver,
-                          initial_custody: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-blue-500 outline-none"
-                    />
                   </div>
                 </div>
 
